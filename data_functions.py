@@ -6,6 +6,8 @@ import plotly.express as px
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
+from sklearn.ensemble import RandomForestRegressor, IsolationForest
+from collections import Counter
 
 def load_data(path="StudentsPerformance.csv"):
     return pd.read_csv(path)
@@ -265,3 +267,92 @@ def cluster_data(df, k=3, columns=None):
         facts.append(f"{r['Cluster']} ({int(r['size'])} rows, {r['size'] / len(data):.0%}): "
                      + "; ".join(parts))
     return fig, profile, facts
+def find_at_risk(df, target, pct=15):
+    if target not in df.columns or not pd.api.types.is_numeric_dtype(df[target]):
+        raise ValueError(f"'{target}' must be a numeric column.")
+    pct = max(5, min(int(pct), 50))
+    thr = df[target].quantile(pct / 100)
+
+    num = [c for c in df.select_dtypes("number").columns if c != target]
+    cat = [c for c in df.columns
+           if c not in num + [target] and df[c].nunique() <= 10]
+    mean, std = df[target].mean(), df[target].std()
+
+    # categories whose average target is clearly below overall
+    weak = set()
+    for c in cat:
+        for v, m in df.groupby(c)[target].mean().items():
+            if m < mean - 0.2 * std:
+                weak.add((c, v))
+
+    flagged = df[df[target] <= thr].copy()
+    shown, keys = [], []
+    for _, row in flagged.iterrows():
+        s, k = [], []
+        for c in num:
+            if pd.notna(row[c]) and row[c] < df[c].mean() - 0.5 * df[c].std():
+                s.append(f"low {c} ({row[c]:.0f})")
+                k.append(f"low {c}")
+        for c in cat:
+            if (c, row[c]) in weak:
+                s.append(f"{c} = {row[c]}")
+                k.append(f"{c} = {row[c]}")
+        shown.append(", ".join(s) if s else "none clear")
+        keys.append(k)
+
+    flagged.insert(0, "risk factors", shown)
+    flagged = flagged.sort_values(target)
+    table = flagged.head(25).rename_axis("row").reset_index()
+
+    counts = Counter(k for ks in keys for k in ks)
+    top = [f"{name} ({n / len(flagged):.0%})" for name, n in counts.most_common(4)]
+
+    fig = px.histogram(df, x=target, nbins=30, title=f"{target}: at-risk cutoff")
+    fig.add_vline(x=thr, line_dash="dash", line_color="red",
+                  annotation_text=f"bottom {pct}%")
+
+    summary = (f"**{len(flagged)}** rows are at or below **{thr:.1f}** on '{target}' "
+               f"(the lowest {pct}%).")
+    if top:
+        summary += " Most common risk factors among them: " + ", ".join(top) + "."
+    summary += (f" The table shows the {len(table)} lowest. These are patterns in the "
+                "data, not verdicts about any individual.")
+    return fig, table, summary
+
+
+def find_anomalies(df, columns=None, contamination=0.03):
+    num = df.select_dtypes("number").columns.tolist()
+    cols = [c for c in (columns or num) if c in num] or num
+    if len(cols) < 2:
+        raise ValueError("Anomaly detection needs at least 2 numeric columns.")
+    contamination = max(0.01, min(float(contamination), 0.1))
+
+    data = df.dropna(subset=cols).copy()
+    iso = IsolationForest(contamination=contamination, random_state=42).fit(data[cols])
+    data["unusualness"] = -iso.score_samples(data[cols])
+    data["Flag"] = ["Unusual" if p == -1 else "Normal" for p in iso.predict(data[cols])]
+
+    z = (data[cols] - data[cols].mean()) / data[cols].std()
+    why = []
+    for idx in data.index:
+        parts = [f"{c} {'high' if z.loc[idx, c] > 0 else 'low'} ({data.loc[idx, c]:.0f})"
+                 for c in cols if abs(z.loc[idx, c]) > 2]
+        why.append(", ".join(parts) if parts else "unusual combination of values")
+    data["why unusual"] = why
+
+    flagged = data[data["Flag"] == "Unusual"].sort_values("unusualness", ascending=False)
+    table = (flagged.head(25)
+             .drop(columns=["Flag", "unusualness"])
+             .rename_axis("row").reset_index())
+    cols_order = ["row", "why unusual"] + [c for c in table.columns
+                                           if c not in ("row", "why unusual")]
+    table = table[cols_order]
+
+    fig = px.scatter(data, x=cols[0], y=cols[1], color="Flag",
+                     color_discrete_map={"Normal": "#9aa0a6", "Unusual": "red"},
+                     title=f"Unusual rows: {cols[0]} vs {cols[1]}",
+                     hover_data=cols)
+    summary = (f"Found **{len(flagged)}** unusual rows out of {len(data)}. "
+               "Unusual doesn't mean wrong: it can be a data error or a real "
+               "standout case, so check each one.")
+    return fig, table, summary

@@ -30,6 +30,8 @@ Allowed actions:
 - "improve": suggestions for how to raise a numeric target, based on what is linked to higher values. params: {"target": "..."}
 - "dashboard": build an overview dashboard with key numbers and several charts. Use for "dashboard", "overview", "summary report". params: {}
 - "cluster": group similar rows into segments. Use for "group similar students", "segment", "cluster". params: {"k": 3, "columns": ["numeric col", ...] or null}. Use k=3 unless the user asks for a number of groups.
+- "at_risk": flag the lowest performers on a numeric column with likely risk factors. Use for "who is at risk", "struggling students", "lowest performers". params: {"target": "numeric column", "percent": 15}
+- "anomalies": find unusual rows or outliers across numeric columns. Use for "anomalies", "outliers", "unusual rows", "weird data". params: {"columns": ["numeric col", ...] or null}
 Rules:
 - Only use column names that exist in the dataset, spelled exactly.
 - If the question is unrelated to the data, use one "chat" step and say so politely.

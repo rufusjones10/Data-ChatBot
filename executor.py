@@ -93,6 +93,13 @@ def run_plan(plan, df):
         if action == "cluster":
             fig, profile, facts = cluster_data(df, p.get("k") or 3, p.get("columns"))
             return {"text": write_clusters(facts), "chart": fig, "table": profile}
+        if action == "at_risk":
+            fig, table, summary = find_at_risk(df, p["target"], p.get("percent") or 15)
+            return {"text": f"{msg}\n\n{summary}", "chart": fig, "table": table}
+
+        if action == "anomalies":
+            fig, table, summary = find_anomalies(df, p.get("columns"))
+            return {"text": f"{msg}\n\n{summary}", "chart": fig, "table": table}
 
         return {"text": msg or "I'm not sure how to help with that."}
 
