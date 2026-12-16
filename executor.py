@@ -1,4 +1,5 @@
 from data_functions import *
+from brain import write_insights, write_suggestions
 
 
 def run_plan(plan, df):
@@ -29,7 +30,6 @@ def run_plan(plan, df):
             if ct == "histogram":
                 return {"text": msg, "chart": histogram(df, x, f"Distribution of {x}")}
 
-            # prepare the data for bar / line / pie
             if y is None:
                 data = df[x].value_counts().reset_index()
                 data.columns = [x, "count"]
@@ -48,7 +48,55 @@ def run_plan(plan, df):
                 fig = bar_chart(data, x, y, title)
             return {"text": msg, "chart": fig}
 
+        if action == "heatmap":
+            if p.get("kind") == "pivot":
+                fig = heatmap_pivot(df, p["row_col"], p["col_col"],
+                                    p["value_col"], p.get("agg", "mean"))
+            else:
+                fig = heatmap_corr(df)
+            return {"text": msg, "chart": fig}
+
+        if action == "explore":
+            return {"text": msg, "table": dataset_overview(df)}
+
+        if action == "insights":
+            facts = compute_facts(df)
+            return {"text": write_insights(facts)}
+
+        if action == "drivers":
+            table, r2 = feature_drivers(df, p["target"])
+            note = f"Model accuracy (R²): **{r2:.2f}**"
+            if r2 < 0.3:
+                note += " (weak, treat as rough)"
+            return {"text": f"{msg}\n\n{note}",
+                    "chart": drivers_chart(table, p["target"])}
+
+        if action == "predict":
+            pred, r2, used = predict_value(df, p["target"], p.get("inputs") or {})
+            return {"text": f"{msg}\n\nPredicted **{p['target']}: {pred:.1f}** "
+                            f"(model R² = {r2:.2f}). "
+                            "Anything you didn't mention uses the typical value.",
+                    "table": used}
+
+        if action == "improve":
+            t = p["target"]
+            table, base, r2 = improvement_analysis(df, t)
+            facts = [f"Model R2 for predicting '{t}' is {r2:.2f}.",
+                     f"Lower-half rows have an average predicted {t} of {base:.1f}."]
+            for _, r in table.iterrows():
+                facts.append(f"For lower-half rows, '{r['factor']}': {r['change']} adds about "
+                             f"+{r['avg_gain']} to predicted {t} on average.")
+            return {"text": write_suggestions(facts), "table": table}
+        if action == "dashboard":
+            d = build_dashboard(df)
+            return {"text": msg, "kpis": d["kpis"], "charts": d["charts"]}
+
         return {"text": msg or "I'm not sure how to help with that."}
 
     except Exception as e:
         return {"text": f"Couldn't do that: {e}"}
+
+
+def run_plans(plans, df):
+    """Run up to 3 steps and return a list of replies."""
+    return [run_plan(p, df) for p in plans[:3]]
