@@ -53,7 +53,8 @@ with st.sidebar:
     st.caption(
         "Try: 'build me a dashboard', 'top 5 by math score', "
         "'correlation heatmap', 'give me insights', "
-        "'what influences math score', 'group similar students'"
+        "'what influences math score', 'group similar students', "
+        "'who is at risk in math', 'find unusual students'"
     )
 
 
@@ -154,7 +155,13 @@ if question:
         except Exception:
             st.session_state.suggestions = []
     except Exception as e:
-        replies = [{"text": f"Something went wrong: {e}"}]
+        err = str(e)
+        if "429" in err or "RESOURCE_EXHAUSTED" in err:
+            text = ("The free Gemini quota is used up for now. "
+                    "Wait a minute (or until tomorrow) and try again.")
+        else:
+            text = f"Something went wrong: {err}"
+        replies = [{"text": text}]
 
     if not replies:
         replies = [{"text": "I couldn't work out a plan for that. Try rephrasing."}]

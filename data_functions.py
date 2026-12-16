@@ -1,35 +1,57 @@
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import r2_score
 import pandas as pd
 import plotly.express as px
+from collections import Counter
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
-from sklearn.preprocessing import StandardScaler
 from sklearn.ensemble import RandomForestRegressor, IsolationForest
-from collections import Counter
+from sklearn.metrics import r2_score
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
 
+
+# ---------- basics ----------
 def load_data(path="StudentsPerformance.csv"):
     return pd.read_csv(path)
+
+
 def get_columns_info(df):
     return {col: str(dtype) for col, dtype in df.dtypes.items()}
+
+
 def filter_data(df, column, value):
     return df[df[column] == value]
+
+
 def get_stats(df, column):
     return df[column].describe()
+
+
 def group_stat(df, group_col, value_col, agg="sum"):
     result = df.groupby(group_col)[value_col].agg(agg).reset_index()
     return result.sort_values(value_col, ascending=False)
+
+
 def top_n(df, column, n=5):
     return df.nlargest(n, column)
+
+
+# ---------- charts ----------
 def bar_chart(df, x, y, title=None):
     return px.bar(df, x=x, y=y, title=title)
+
+
 def line_chart(df, x, y, title=None):
     return px.line(df, x=x, y=y, title=title)
+
+
 def pie_chart(df, names, values, title=None):
     return px.pie(df, names=names, values=values, title=title)
+
+
 def histogram(df, column, title=None):
     return px.histogram(df, x=column, title=title)
+
+
 def heatmap_corr(df, title="Correlation heatmap"):
     corr = df.select_dtypes("number").corr().round(2)
     return px.imshow(corr, text_auto=True, color_continuous_scale="RdBu_r",
@@ -41,6 +63,9 @@ def heatmap_pivot(df, row_col, col_col, value_col, agg="mean", title=None):
                            values=value_col, aggfunc=agg).round(2)
     return px.imshow(pivot, text_auto=True, color_continuous_scale="Viridis",
                      aspect="auto", title=title or f"{agg} of {value_col}")
+
+
+# ---------- exploration and insights ----------
 def dataset_overview(df):
     rows = []
     for col in df.columns:
@@ -64,12 +89,10 @@ def compute_facts(df, max_facts=15):
     num_cols = df.select_dtypes("number").columns.tolist()
     cat_cols = [c for c in df.columns if c not in num_cols and df[c].nunique() <= 10]
 
-    # missing values
     missing = df.isnull().mean()
     for col, frac in missing[missing > 0].items():
         facts.append(f"'{col}' has {frac:.0%} missing values.")
 
-    # strong correlations
     if len(num_cols) >= 2:
         corr = df[num_cols].corr()
         pairs = [(a, b, corr.loc[a, b]) for a in num_cols for b in num_cols if a < b]
@@ -79,7 +102,6 @@ def compute_facts(df, max_facts=15):
             if abs(r) >= 0.5:
                 facts.append(f"'{a}' and '{b}' are strongly correlated (r = {r:.2f}).")
 
-    # group differences (biggest 5)
     gaps = []
     for cat in cat_cols:
         for num in num_cols:
@@ -95,7 +117,6 @@ def compute_facts(df, max_facts=15):
     gaps.sort(key=lambda t: t[0], reverse=True)
     facts += [g[1] for g in gaps[:5]]
 
-    # outliers
     for num in num_cols:
         q1, q3 = df[num].quantile([0.25, 0.75])
         iqr = q3 - q1
@@ -103,19 +124,21 @@ def compute_facts(df, max_facts=15):
         if n_out > 0:
             facts.append(f"'{num}' has {n_out} outliers (unusually low or high values).")
 
-    # imbalance
     for cat in cat_cols:
         share = df[cat].value_counts(normalize=True)
         if share.iloc[0] >= 0.7:
             facts.append(f"'{cat}' is imbalanced: {share.index[0]} makes up {share.iloc[0]:.0%} of rows.")
 
     return facts[:max_facts]
+
+
+# ---------- prediction and improvement ----------
 def _encode(frame, feats, cols):
     return pd.get_dummies(frame[feats], prefix_sep="=").reindex(
         columns=cols, fill_value=0).astype(float)
 
 
-def train_model(df, target):
+def _train_model(df, target):
     if not pd.api.types.is_numeric_dtype(df[target]):
         raise ValueError(f"'{target}' must be a numeric column to predict.")
     data = df.dropna(subset=[target]).copy()
@@ -125,7 +148,6 @@ def train_model(df, target):
             data[c] = data[c].fillna(data[c].median())
         else:
             data[c] = data[c].fillna(data[c].mode().iloc[0])
-    # skip ID/name-like columns with too many unique values
     feats = [c for c in feats
              if pd.api.types.is_numeric_dtype(data[c]) or data[c].nunique() <= 20]
     X = pd.get_dummies(data[feats], prefix_sep="=").astype(float)
@@ -135,6 +157,16 @@ def train_model(df, target):
     model.fit(X_tr, y_tr)
     r2 = r2_score(y_te, model.predict(X_te))
     return model, list(X.columns), feats, data, r2
+
+
+_MODEL_CACHE = {}
+
+
+def train_model(df, target):
+    key = (int(pd.util.hash_pandas_object(df, index=True).sum()), df.shape, target)
+    if key not in _MODEL_CACHE:
+        _MODEL_CACHE[key] = _train_model(df, target)
+    return _MODEL_CACHE[key]
 
 
 def feature_drivers(df, target):
@@ -194,6 +226,9 @@ def improvement_analysis(df, target, top=5):
     table = pd.DataFrame(results)
     table = table[table["avg_gain"] > 0].sort_values("avg_gain", ascending=False).head(top)
     return table.reset_index(drop=True), base, r2
+
+
+# ---------- dashboard ----------
 def build_dashboard(df):
     num = df.select_dtypes("number").columns.tolist()
     cat = [c for c in df.columns if c not in num and 2 <= df[c].nunique() <= 10]
@@ -224,6 +259,9 @@ def build_dashboard(df):
         charts.append(heatmap_corr(df, "Correlations"))
 
     return {"kpis": kpis, "charts": charts}
+
+
+# ---------- clustering ----------
 def cluster_data(df, k=3, columns=None):
     num = df.select_dtypes("number").columns.tolist()
     cols = [c for c in (columns or num) if c in num] or num
@@ -248,7 +286,6 @@ def cluster_data(df, k=3, columns=None):
         category_orders={"Cluster": sorted(data["Cluster"].unique())},
     )
 
-    # profile table + plain-language facts
     cat_cols = [c for c in data.columns
                 if c not in cols + ["Cluster", "Component 1", "Component 2"]
                 and data[c].nunique() <= 10]
@@ -267,6 +304,9 @@ def cluster_data(df, k=3, columns=None):
         facts.append(f"{r['Cluster']} ({int(r['size'])} rows, {r['size'] / len(data):.0%}): "
                      + "; ".join(parts))
     return fig, profile, facts
+
+
+# ---------- at-risk and anomalies ----------
 def find_at_risk(df, target, pct=15):
     if target not in df.columns or not pd.api.types.is_numeric_dtype(df[target]):
         raise ValueError(f"'{target}' must be a numeric column.")
@@ -278,7 +318,6 @@ def find_at_risk(df, target, pct=15):
            if c not in num + [target] and df[c].nunique() <= 10]
     mean, std = df[target].mean(), df[target].std()
 
-    # categories whose average target is clearly below overall
     weak = set()
     for c in cat:
         for v, m in df.groupby(c)[target].mean().items():
