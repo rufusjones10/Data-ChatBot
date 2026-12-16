@@ -1,12 +1,14 @@
 import pandas as pd
 import streamlit as st
 from data_functions import *
-from brain import ask_brain
+from brain import ask_brain, suggest_followups
 from executor import run_plan, run_plans
 from report import build_report
 
 st.set_page_config(page_title="Data Chatbot", page_icon="📊", layout="wide")
 st.title("📊 Data Chatbot")
+
+STARTERS = ["Build me a dashboard", "Give me insights", "Show a correlation heatmap"]
 
 # ---------- load data ----------
 with st.sidebar:
@@ -30,6 +32,8 @@ if "history" not in st.session_state:
     st.session_state.history = []
 if "report" not in st.session_state:
     st.session_state.report = None
+if "suggestions" not in st.session_state:
+    st.session_state.suggestions = []
 
 # new file = fresh chat
 if st.session_state.get("source") != source:
@@ -37,6 +41,7 @@ if st.session_state.get("source") != source:
     st.session_state.messages = []
     st.session_state.history = []
     st.session_state.report = None
+    st.session_state.suggestions = []
 
 info = get_columns_info(df)
 
@@ -48,7 +53,7 @@ with st.sidebar:
     st.caption(
         "Try: 'build me a dashboard', 'top 5 by math score', "
         "'correlation heatmap', 'give me insights', "
-        "'what influences math score'"
+        "'what influences math score', 'group similar students'"
     )
 
 
@@ -115,15 +120,39 @@ with st.sidebar:
             key="download_report",
         )
 
+# ---------- follow-up buttons ----------
+if st.session_state.messages:
+    options = st.session_state.suggestions
+else:
+    options = STARTERS
+
+if options:
+    st.caption("💡 Try next:")
+    btn_cols = st.columns(len(options))
+    for i, s in enumerate(options):
+        if btn_cols[i].button(s, key=f"sugg_{len(st.session_state.messages)}_{i}",
+                              width="stretch"):
+            st.session_state.pending = s
+            st.rerun()
+
 # ---------- handle new question (only one chat_input in the file) ----------
-if question := st.chat_input("Ask something about your data..."):
+pending = st.session_state.pop("pending", None)
+typed = st.chat_input("Ask something about your data...")
+question = typed or pending
+
+if question:
     st.session_state.messages.append({"role": "user", "text": question})
+    st.session_state.suggestions = []
 
     try:
         with st.spinner("Thinking..."):
             plans = ask_brain(question, info, history_text())
             replies = run_plans(plans, df)
         st.session_state.history.append({"question": question, "steps": plans})
+        try:
+            st.session_state.suggestions = suggest_followups(question, plans, info)
+        except Exception:
+            st.session_state.suggestions = []
     except Exception as e:
         replies = [{"text": f"Something went wrong: {e}"}]
 

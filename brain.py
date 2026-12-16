@@ -190,3 +190,28 @@ def write_clusters(facts):
         ),
     )
     return response.text
+def suggest_followups(question, plans, columns_info):
+    summary = "; ".join(f"{p.get('action')} {p.get('params')}" for p in plans)[:600]
+    prompt = (
+        f"Dataset columns:\n{columns_info}\n\n"
+        f"User asked: {question}\nWhat was done: {summary}"
+    )
+    response = client.models.generate_content(
+        model=MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=(
+                "Suggest exactly 3 short follow-up questions (under 10 words each) the "
+                "user could ask next. A data chatbot answers them with charts, tables, "
+                "heatmaps, insights, dashboards, drivers/predictions/improvement tips, "
+                "or clustering. Use exact column names from the dataset. Do not repeat "
+                "the question just asked, and vary the type of analysis. "
+                "Reply ONLY with a JSON list of 3 strings."
+            ),
+            response_mime_type="application/json",
+        ),
+    )
+    data = json.loads(response.text)
+    if isinstance(data, dict):
+        data = data.get("suggestions", [])
+    return [str(s) for s in data][:3]
