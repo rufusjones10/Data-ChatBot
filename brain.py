@@ -29,6 +29,7 @@ Allowed actions:
 - "predict": predict a numeric target for a described case (what-if). params: {"target": "...", "inputs": {"column": "value", ...}}. Only include columns the user mentioned; use exact column names and exact category values from the data.
 - "improve": suggestions for how to raise a numeric target, based on what is linked to higher values. params: {"target": "..."}
 - "dashboard": build an overview dashboard with key numbers and several charts. Use for "dashboard", "overview", "summary report". params: {}
+- "cluster": group similar rows into segments. Use for "group similar students", "segment", "cluster". params: {"k": 3, "columns": ["numeric col", ...] or null}. Use k=3 unless the user asks for a number of groups.
 Rules:
 - Only use column names that exist in the dataset, spelled exactly.
 - If the question is unrelated to the data, use one "chat" step and say so politely.
@@ -169,6 +170,22 @@ def write_suggestions(facts):
                 "in the data, not proven causes, so say 'is associated with' or 'tends to'. "
                 "End with one line starting with 'Note:' that mentions the model accuracy (R2) "
                 "and that results are estimates. No intro sentence."
+            ),
+        ),
+    )
+    return response.text
+def write_clusters(facts):
+    prompt = "Clusters found by K-Means:\n" + "\n".join(f"- {f}" for f in facts)
+    response = client.models.generate_content(
+        model=MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=(
+                "For each cluster, write one bullet in the format "
+                "'**Cluster N: Short Name** - one sentence describing who is in it', "
+                "using only the given numbers. Then one final line starting with 'Note:' "
+                "saying these groups are patterns found in the data, not fixed labels. "
+                "No intro sentence."
             ),
         ),
     )

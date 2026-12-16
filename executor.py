@@ -1,5 +1,5 @@
 from data_functions import *
-from brain import write_insights, write_suggestions
+from brain import write_insights, write_suggestions, write_clusters
 
 
 def run_plan(plan, df):
@@ -90,6 +90,9 @@ def run_plan(plan, df):
         if action == "dashboard":
             d = build_dashboard(df)
             return {"text": msg, "kpis": d["kpis"], "charts": d["charts"]}
+        if action == "cluster":
+            fig, profile, facts = cluster_data(df, p.get("k") or 3, p.get("columns"))
+            return {"text": write_clusters(facts), "chart": fig, "table": profile}
 
         return {"text": msg or "I'm not sure how to help with that."}
 

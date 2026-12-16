@@ -3,6 +3,9 @@ from sklearn.model_selection import train_test_split
 from sklearn.metrics import r2_score
 import pandas as pd
 import plotly.express as px
+from sklearn.cluster import KMeans
+from sklearn.decomposition import PCA
+from sklearn.preprocessing import StandardScaler
 
 def load_data(path="StudentsPerformance.csv"):
     return pd.read_csv(path)
@@ -219,3 +222,46 @@ def build_dashboard(df):
         charts.append(heatmap_corr(df, "Correlations"))
 
     return {"kpis": kpis, "charts": charts}
+def cluster_data(df, k=3, columns=None):
+    num = df.select_dtypes("number").columns.tolist()
+    cols = [c for c in (columns or num) if c in num] or num
+    if len(cols) < 2:
+        raise ValueError("Clustering needs at least 2 numeric columns.")
+
+    k = max(2, min(int(k), 6))
+    data = df.dropna(subset=cols).copy()
+    if len(data) < k * 5:
+        raise ValueError("Not enough rows to cluster.")
+
+    X = StandardScaler().fit_transform(data[cols])
+    labels = KMeans(n_clusters=k, n_init=10, random_state=42).fit_predict(X)
+    coords = PCA(n_components=2, random_state=42).fit_transform(X)
+
+    data["Cluster"] = [f"Cluster {l}" for l in labels]
+    data["Component 1"], data["Component 2"] = coords[:, 0], coords[:, 1]
+
+    fig = px.scatter(
+        data, x="Component 1", y="Component 2", color="Cluster",
+        hover_data=cols, title=f"{k} groups of similar rows (2D view)",
+        category_orders={"Cluster": sorted(data["Cluster"].unique())},
+    )
+
+    # profile table + plain-language facts
+    cat_cols = [c for c in data.columns
+                if c not in cols + ["Cluster", "Component 1", "Component 2"]
+                and data[c].nunique() <= 10]
+    profile = data.groupby("Cluster")[cols].mean().round(1)
+    profile.insert(0, "size", data.groupby("Cluster").size())
+    for c in cat_cols:
+        profile[f"most common {c}"] = data.groupby("Cluster")[c].agg(lambda s: s.mode().iloc[0])
+    profile = profile.reset_index()
+
+    overall = data[cols].mean()
+    facts = []
+    for _, r in profile.iterrows():
+        parts = [f"{c} avg {r[c]:.1f} ({'above' if r[c] > overall[c] else 'below'} overall {overall[c]:.1f})"
+                 for c in cols]
+        parts += [f"most common {c}: {r[f'most common {c}']}" for c in cat_cols]
+        facts.append(f"{r['Cluster']} ({int(r['size'])} rows, {r['size'] / len(data):.0%}): "
+                     + "; ".join(parts))
+    return fig, profile, facts
