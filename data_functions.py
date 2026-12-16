@@ -1,13 +1,13 @@
+import numpy as np
 import pandas as pd
 import plotly.express as px
 from collections import Counter
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
-from sklearn.ensemble import RandomForestRegressor, IsolationForest
-from sklearn.metrics import r2_score
+from sklearn.ensemble import RandomForestRegressor, RandomForestClassifier, IsolationForest
+from sklearn.metrics import r2_score, accuracy_score, confusion_matrix
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
-
 
 # ---------- basics ----------
 def load_data(path="StudentsPerformance.csv"):
@@ -394,4 +394,105 @@ def find_anomalies(df, columns=None, contamination=0.03):
     summary = (f"Found **{len(flagged)}** unusual rows out of {len(data)}. "
                "Unusual doesn't mean wrong: it can be a data error or a real "
                "standout case, so check each one.")
+    return fig, table, summary
+# ---------- classification ----------
+_CLF_CACHE = {}
+
+
+def _train_classifier(df, target, threshold=None):
+    if target not in df.columns:
+        raise ValueError(f"Column '{target}' not found.")
+    data = df.dropna(subset=[target]).copy()
+
+    if pd.api.types.is_numeric_dtype(data[target]) and data[target].nunique() > 10:
+        thr = float(threshold) if threshold is not None else float(data[target].median())
+        y = pd.Series(
+            np.where(data[target] >= thr, f"{target} >= {thr:g}", f"{target} < {thr:g}"),
+            index=data.index)
+        label = f"whether {target} is at least {thr:g}"
+    else:
+        if data[target].nunique() > 10:
+            raise ValueError(f"'{target}' has too many categories to classify.")
+        y = data[target].astype(str)
+        label = f"'{target}'"
+
+    if y.value_counts().min() < 10:
+        raise ValueError("One of the classes has too few rows to learn from.")
+
+    feats = [c for c in data.columns if c != target]
+    for c in feats:
+        if pd.api.types.is_numeric_dtype(data[c]):
+            data[c] = data[c].fillna(data[c].median())
+        else:
+            data[c] = data[c].fillna(data[c].mode().iloc[0])
+    feats = [c for c in feats
+             if pd.api.types.is_numeric_dtype(data[c]) or data[c].nunique() <= 20]
+
+    X = pd.get_dummies(data[feats], prefix_sep="=").astype(float)
+    X_tr, X_te, y_tr, y_te = train_test_split(
+        X, y, test_size=0.2, random_state=42, stratify=y)
+    model = RandomForestClassifier(n_estimators=150, random_state=42,
+                                   class_weight="balanced", n_jobs=-1)
+    model.fit(X_tr, y_tr)
+
+    pred = model.predict(X_te)
+    classes = list(model.classes_)
+    cm = pd.DataFrame(confusion_matrix(y_te, pred, labels=classes),
+                      index=classes, columns=classes)
+
+    cols = list(X.columns)
+    imp = pd.Series(model.feature_importances_, index=cols)
+    rows = []
+    for f in feats:
+        mine = [c for c in cols if c == f or c.startswith(f + "=")]
+        rows.append({"factor": f, "importance": round(float(imp[mine].sum()), 3)})
+    imp_table = pd.DataFrame(rows).sort_values("importance", ascending=False)
+
+    return {
+        "model": model, "cols": cols, "feats": feats, "data": data,
+        "classes": classes, "cm": cm, "imp": imp_table, "label": label,
+        "acc": accuracy_score(y_te, pred),
+        "base": float(y_te.value_counts(normalize=True).max()),
+    }
+
+
+def classify_data(df, target, threshold=None, inputs=None):
+    key = (int(pd.util.hash_pandas_object(df, index=True).sum()),
+           df.shape, target, threshold)
+    if key not in _CLF_CACHE:
+        _CLF_CACHE[key] = _train_classifier(df, target, threshold)
+    m = _CLF_CACHE[key]
+
+    fig = px.imshow(m["cm"], text_auto=True, color_continuous_scale="Blues",
+                    labels=dict(x="Predicted", y="Actual", color="Rows"),
+                    title="Confusion matrix (on rows the model never saw)")
+
+    table = m["imp"].head(8)
+    top = ", ".join(f"{r['factor']}" for _, r in m["imp"].head(3).iterrows())
+    summary = (f"Predicting {m['label']}. Accuracy on unseen rows: **{m['acc']:.0%}**. "
+               f"Always guessing the most common class would score {m['base']:.0%}. "
+               f"Most influential factors: {top}.")
+    if m["acc"] < m["base"] + 0.03:
+        summary += " The model is barely better than guessing, so treat it as weak."
+
+    if inputs:
+        row = {}
+        for f in m["feats"]:
+            if f in inputs:
+                row[f] = (float(inputs[f]) if pd.api.types.is_numeric_dtype(m["data"][f])
+                          else inputs[f])
+            elif pd.api.types.is_numeric_dtype(m["data"][f]):
+                row[f] = m["data"][f].median()
+            else:
+                row[f] = m["data"][f].mode().iloc[0]
+        proba = m["model"].predict_proba(
+            _encode(pd.DataFrame([row]), m["feats"], m["cols"]))[0]
+        table = (pd.DataFrame({"class": m["classes"],
+                               "probability %": (proba * 100).round(1)})
+                 .sort_values("probability %", ascending=False)
+                 .reset_index(drop=True))
+        summary += (f" For your case, the most likely outcome is "
+                    f"**{table.iloc[0]['class']}** ({table.iloc[0]['probability %']}%). "
+                    "Anything you didn't mention uses the typical value.")
+
     return fig, table, summary

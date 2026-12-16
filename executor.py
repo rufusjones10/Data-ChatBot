@@ -87,18 +87,26 @@ def run_plan(plan, df):
                 facts.append(f"For lower-half rows, '{r['factor']}': {r['change']} adds about "
                              f"+{r['avg_gain']} to predicted {t} on average.")
             return {"text": write_suggestions(facts), "table": table}
+
         if action == "dashboard":
             d = build_dashboard(df)
             return {"text": msg, "kpis": d["kpis"], "charts": d["charts"]}
+
         if action == "cluster":
             fig, profile, facts = cluster_data(df, p.get("k") or 3, p.get("columns"))
             return {"text": write_clusters(facts), "chart": fig, "table": profile}
+
         if action == "at_risk":
             fig, table, summary = find_at_risk(df, p["target"], p.get("percent") or 15)
             return {"text": f"{msg}\n\n{summary}", "chart": fig, "table": table}
 
         if action == "anomalies":
             fig, table, summary = find_anomalies(df, p.get("columns"))
+            return {"text": f"{msg}\n\n{summary}", "chart": fig, "table": table}
+
+        if action == "classify":
+            fig, table, summary = classify_data(
+                df, p["target"], p.get("threshold"), p.get("inputs"))
             return {"text": f"{msg}\n\n{summary}", "chart": fig, "table": table}
 
         return {"text": msg or "I'm not sure how to help with that."}

@@ -32,6 +32,7 @@ Allowed actions:
 - "cluster": group similar rows into segments. Use for "group similar students", "segment", "cluster". params: {"k": 3, "columns": ["numeric col", ...] or null}. Use k=3 unless the user asks for a number of groups.
 - "at_risk": flag the lowest performers on a numeric column with likely risk factors. Use for "who is at risk", "struggling students", "lowest performers". params: {"target": "numeric column", "percent": 15}
 - "anomalies": find unusual rows or outliers across numeric columns. Use for "anomalies", "outliers", "unusual rows", "weird data". params: {"columns": ["numeric col", ...] or null}
+- "classify": predict a category, or a high/low or pass/fail split of a numeric column, and show how accurate it is. Use for "classify", "predict pass or fail", "can we predict X", "high vs low performers". params: {"target": "column", "threshold": number or null, "inputs": {"column": "value"} or null}. For a numeric target, use the threshold the user states; if they say pass/fail with no number use 50; if they say high/low with no number use null (splits at the median). Only include "inputs" if the user describes a specific case.
 Rules:
 - Only use column names that exist in the dataset, spelled exactly.
 - If the question is unrelated to the data, use one "chat" step and say so politely.
