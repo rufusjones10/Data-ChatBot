@@ -1,3 +1,4 @@
+import pandas as pd
 import streamlit as st
 from data_functions import *
 from brain import ask_brain
@@ -6,7 +7,24 @@ from executor import run_plan
 st.set_page_config(page_title="Data Chatbot", page_icon="📊")
 st.title("📊 Data Chatbot")
 
-df = load_data()
+with st.sidebar:
+    uploaded = st.file_uploader("Upload your own CSV", type="csv")
+
+if uploaded is not None:
+    try:
+        df = pd.read_csv(uploaded)
+    except UnicodeDecodeError:
+        uploaded.seek(0)
+        df = pd.read_csv(uploaded, encoding="latin-1")
+    source = uploaded.name
+else:
+    df = load_data()
+    source = "data.csv"
+
+# new file = fresh chat
+if st.session_state.get("source") != source:
+    st.session_state.source = source
+    st.session_state.messages = []
 info = get_columns_info(df)
 with st.sidebar:
     st.header("Your data")
