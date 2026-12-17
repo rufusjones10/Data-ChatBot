@@ -1,5 +1,5 @@
 from data_functions import *
-from brain import write_insights, write_suggestions, write_clusters
+from brain import write_insights, write_suggestions, write_clusters, repair_plan
 
 TWEAK_KEYS = ["chart_type", "horizontal", "sort", "top", "title", "color",
               "show_values", "x_label", "y_label", "bins"]
@@ -112,11 +112,13 @@ def run_plan(plan, df, last_spec=None):
             return {"text": msg, "kpis": d["kpis"], "charts": d["charts"]}
 
         if action == "cluster":
-            fig, profile, facts = cluster_data(df, p.get("k") or 3, p.get("columns"))
+            k = p.get("k") or 3
+            fig, profile, facts = cluster_data(df, k, p.get("columns"))
             return {"text": write_clusters(facts), "chart": fig, "table": profile}
 
         if action == "at_risk":
-            fig, table, summary = find_at_risk(df, p["target"], p.get("percent") or 15)
+            pct = p.get("percent") or 15
+            fig, table, summary = find_at_risk(df, p["target"], pct)
             return {"text": f"{msg}\n\n{summary}", "chart": fig, "table": table}
 
         if action == "anomalies":
@@ -131,15 +133,44 @@ def run_plan(plan, df, last_spec=None):
         return {"text": msg or "I'm not sure how to help with that."}
 
     except Exception as e:
-        return {"text": f"Couldn't do that: {e}"}
+        err = f"{type(e).__name__}: {e}"
+        return {"text": f"Couldn't do that: {err}", "error": err}
 
 
-def run_plans(plans, df, last_spec=None):
-    """Run up to 3 steps. Each chart step updates the spec the next tweak builds on."""
-    replies, spec = [], last_spec
+def _is_quota(err):
+    return "429" in err or "RESOURCE_EXHAUSTED" in err
+
+
+def run_plans(plans, df, last_spec=None, question="", info=None, hints=None):
+    """Run up to 3 steps. A failed step is repaired by the brain and retried."""
+    replies, spec, repairs = [], last_spec, 0
+
     for p in plans[:3]:
         r = run_plan(p, df, spec)
+        tries = 0
+
+        while r.get("error") and tries < 2 and repairs < 3 and not _is_quota(r["error"]):
+            tries += 1
+            repairs += 1
+            try:
+                fixed = repair_plan(question, info, hints, p, r["error"])
+            except Exception:
+                break
+            if not fixed or not fixed.get("action"):
+                break
+            p = fixed
+            r = run_plan(p, df, spec)
+            if not r.get("error"):
+                r["text"] = ("🔧 *I hit an error and fixed my approach automatically.*\n\n"
+                             + (r.get("text") or ""))
+
+        if r.get("error"):
+            r["text"] = ("I couldn't complete that, even after retrying.\n\n"
+                         f"`{r['error']}`\n\n"
+                         "Try rephrasing, or name the exact column you want.")
+
         if r.get("spec"):
             spec = r["spec"]
         replies.append(r)
+
     return replies

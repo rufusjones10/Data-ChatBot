@@ -37,6 +37,7 @@ Allowed actions:
 - "group": aggregate a column by a category. params: {"group_col": "...", "value_col": "...", "agg": "sum|mean|count|max|min"}
 - "top_n": top rows by a numeric column. params: {"column": "...", "n": 5}
 - "chart": params: {"chart_type": "bar|line|pie|histogram", "x": "...", "y": "..." or null, "agg": "sum|mean|count|max|min" or null}
+- "tweak": modify the most recent chart instead of making a new one. Use for "make it horizontal", "sort descending", "top 5 only", "show all", "change the title to ...", "make it red", "show the values", "change it to a pie chart", "rename the x axis". Do NOT use "chart" for these. params: include ONLY the keys the user wants to change: {"chart_type": "bar|line|pie", "horizontal": true or false, "sort": "asc|desc|none", "top": number (0 = show all), "title": "...", "color": "css color name or hex", "show_values": true or false, "x_label": "label of the category axis", "y_label": "label of the value axis", "bins": number (histograms only)}
 - "heatmap": params: {"kind": "correlation|pivot", "row_col": "...", "col_col": "...", "value_col": "...", "agg": "mean|sum|count|max|min"}. Use "correlation" for relationships between numeric columns (no other params needed). Use "pivot" for a value broken down by two categories.
 - "explore": overview of every column (type, missing, unique, range). Use for "describe the dataset", "explore the data", "what's in here". params: {}
 - "insights": automatically find notable patterns, gaps, correlations and outliers. Use for "give me insights", "what stands out", "analyze this data". params: {}
@@ -49,7 +50,6 @@ Allowed actions:
 - "anomalies": find unusual rows or outliers across numeric columns. Use for "anomalies", "outliers", "unusual rows", "weird data". params: {"columns": ["numeric col", ...] or null}
 - "classify": predict a category, or a high/low or pass/fail split of a numeric column, and show how accurate it is. Use for "classify", "predict pass or fail", "can we predict X", "high vs low performers". params: {"target": "column", "threshold": number or null, "inputs": {"column": "value"} or null}. For a numeric target, use the threshold the user states; if they say pass/fail with no number use 50; if they say high/low with no number use null (splits at the median). Only include "inputs" if the user describes a specific case.
 - "chat": just answer in words. params: {}
-- "tweak": modify the most recent chart instead of making a new one. Use for "make it horizontal", "sort descending", "top 5 only", "show all", "change the title to ...", "make it red", "show the values", "change it to a pie chart", "rename the x axis". Do NOT use "chart" for these. params: include ONLY the keys the user wants to change: {"chart_type": "bar|line|pie", "horizontal": true or false, "sort": "asc|desc|none", "top": number (0 = show all), "title": "...", "color": "css color name or hex", "show_values": true or false, "x_label": "label of the category axis", "y_label": "label of the value axis", "bins": number (histograms only)}
 
 Rules:
 - Only use column names that exist in the dataset, spelled exactly.
@@ -86,6 +86,35 @@ def ask_brain(question, columns_info, history="", active="", hints=None):
         "filters": data.get("filters") or [],
         "scope": data.get("filter_scope") or "none",
     }
+
+
+def repair_plan(question, columns_info, hints, plan, error):
+    """Ask the brain to fix ONE failed step. Returns a corrected step dict."""
+    prompt = (
+        f"Dataset columns and types:\n{columns_info}\n\n"
+        f"Example values for category columns:\n{hints or '(none)'}\n\n"
+        f"User question: {question}\n\n"
+        f"This step failed.\nStep: {json.dumps(plan, default=str)}\nError: {error}\n\n"
+        "Fix the step so it works: use only exact column names from the dataset, "
+        "numeric columns where numbers are needed, and valid params. "
+        "Reply in the same JSON format with exactly ONE step in \"steps\". "
+        "If the question can't be answered with this dataset, use a single \"chat\" "
+        "step that explains why."
+    )
+    response = client.models.generate_content(
+        model=MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            response_mime_type="application/json",
+        ),
+    )
+    data = json.loads(response.text)
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    if isinstance(data, dict) and "steps" in data:
+        data = data["steps"][0] if data["steps"] else {}
+    return data if isinstance(data, dict) else {}
 
 
 def write_insights(facts):

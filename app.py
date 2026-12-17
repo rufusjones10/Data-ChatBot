@@ -72,6 +72,13 @@ def history_text():
         for h in recent)
 
 
+def last_chart_spec():
+    for m in reversed(st.session_state.messages):
+        if m.get("spec"):
+            return m["spec"]
+    return None
+
+
 def show(msg, key):
     if msg.get("text"):
         st.markdown(msg["text"])
@@ -125,7 +132,8 @@ with st.sidebar:
         "'correlation heatmap', 'give me insights', "
         "'what influences math score', 'group similar students', "
         "'who is at risk in math', 'find unusual students', "
-        "'only look at females' (then 'show everyone again')"
+        "'only look at females' (then 'show everyone again'), "
+        "'make it horizontal' (after a chart)"
     )
 
 # ---------- active filter banner ----------
@@ -212,7 +220,8 @@ if question:
             elif scope == "clear" and not plans:
                 replies = [{"text": "Filters cleared. Showing all rows."}]
             else:
-                replies = run_plans(plans, run_df, next((m["spec"] for m in reversed(st.session_state.messages) if m.get("spec")), None))
+                spec = last_chart_spec()
+                replies = run_plans(plans, run_df, spec, question, info, hints)
                 if labels and replies:
                     note = (f"🔎 *Filtered by {', '.join(labels)} "
                             f"({len(run_df)} of {len(df)} rows)*")
