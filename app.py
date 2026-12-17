@@ -3,6 +3,7 @@ import streamlit as st
 from data_functions import *
 from brain import ask_brain, suggest_followups
 from executor import run_plan, run_plans
+from fuzzy import resolve_filters
 from report import build_report
 
 st.set_page_config(page_title="Data Chatbot", page_icon="📊", layout="wide")
@@ -192,7 +193,7 @@ if question:
             result = ask_brain(question, info, history_text(), active_text(), hints)
             plans = result["steps"]
             scope = result["scope"]
-            new = clean_filters(result["filters"])
+            new = resolve_filters(clean_filters(result["filters"]), df)
 
             one_time = []
             notes = []

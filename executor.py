@@ -1,13 +1,14 @@
 from data_functions import *
 from brain import write_insights, write_suggestions, write_clusters, repair_plan
+from fuzzy import resolve_plan
 
 TWEAK_KEYS = ["chart_type", "horizontal", "sort", "top", "title", "color",
               "show_values", "x_label", "y_label", "bins"]
 
 
-def run_plan(plan, df, last_spec=None):
-    """Takes the brain's JSON plan, runs the matching function,
-    returns {"text": ..., "table": ..., "chart": ..., "spec": ...}"""
+def _run_plan(plan, df, last_spec=None):
+    """Runs one (already column-resolved) plan.
+    Returns {"text": ..., "table": ..., "chart": ..., "spec": ...}"""
     action = plan.get("action")
     p = plan.get("params") or {}
     msg = plan.get("message", "")
@@ -135,6 +136,16 @@ def run_plan(plan, df, last_spec=None):
     except Exception as e:
         err = f"{type(e).__name__}: {e}"
         return {"text": f"Couldn't do that: {err}", "error": err}
+
+
+def run_plan(plan, df, last_spec=None):
+    """Fix column names fuzzily, run the plan, mention any corrections."""
+    plan, notes = resolve_plan(plan, df)
+    r = _run_plan(plan, df, last_spec)
+    if notes and not r.get("error"):
+        r["text"] = ("🔎 *Matched " + ", ".join(notes) + "*\n\n"
+                     + (r.get("text") or ""))
+    return r
 
 
 def _is_quota(err):
