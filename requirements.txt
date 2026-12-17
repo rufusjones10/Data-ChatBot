@@ -3,3 +3,4 @@ plotly
 streamlit
 google-genai
 scikit-learn
+scipy

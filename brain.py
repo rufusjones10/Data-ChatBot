@@ -30,6 +30,8 @@ Filters (they restrict which rows are analysed):
 - Otherwise use filter_scope "none" and "filters": [].
 - Never repeat a filter that is already active.
 - Use exact column names, and category values spelled as in the example values.
+- Cleaning requests ("remove outliers", "drop duplicates") are NOT filters. Use the
+  "clean" action for them.
 
 Allowed actions:
 - "preview": show first rows. params: {}
@@ -41,6 +43,7 @@ Allowed actions:
 - "heatmap": params: {"kind": "correlation|pivot", "row_col": "...", "col_col": "...", "value_col": "...", "agg": "mean|sum|count|max|min"}. Use "correlation" for relationships between numeric columns (no other params needed). Use "pivot" for a value broken down by two categories.
 - "explore": overview of every column (type, missing, unique, range). Use for "describe the dataset", "explore the data", "what's in here". params: {}
 - "insights": automatically find notable patterns, gaps, correlations and outliers. Use for "give me insights", "what stands out", "analyze this data". params: {}
+- "stat_test": test whether a difference or relationship is statistically significant. Use for "is the difference significant", "is X related to Y", "does X affect Y significantly", "p-value", "t-test", "anova", "chi-square", "are X and Y correlated significantly". params: {"group_col": "first column", "value_col": "second column"}. Works for a number vs a category (compares groups), a category vs a category (association) and a number vs a number (correlation). The right test is chosen automatically, so just name the two columns.
 - "drivers": which columns influence a numeric target the most. params: {"target": "..."}
 - "predict": predict a numeric target for a described case (what-if). params: {"target": "...", "inputs": {"column": "value", ...}}. Only include columns the user mentioned; use exact column names and exact category values from the data.
 - "improve": suggestions for how to raise a numeric target, based on what is linked to higher values. params: {"target": "..."}
@@ -49,6 +52,10 @@ Allowed actions:
 - "at_risk": flag the lowest performers on a numeric column with likely risk factors. Use for "who is at risk", "struggling students", "lowest performers". params: {"target": "numeric column", "percent": 15}
 - "anomalies": find unusual rows or outliers across numeric columns. Use for "anomalies", "outliers", "unusual rows", "weird data". params: {"columns": ["numeric col", ...] or null}
 - "classify": predict a category, or a high/low or pass/fail split of a numeric column, and show how accurate it is. Use for "classify", "predict pass or fail", "can we predict X", "high vs low performers". params: {"target": "column", "threshold": number or null, "inputs": {"column": "value"} or null}. For a numeric target, use the threshold the user states; if they say pass/fail with no number use 50; if they say high/low with no number use null (splits at the median). Only include "inputs" if the user describes a specific case.
+- "clean_check": scan the data for quality problems (missing values, duplicates, numbers stored as text, extra spaces, inconsistent capitalization, outliers). Use for "check data quality", "is my data clean", "find problems in the data", "any missing values". params: {}
+- "clean": change the dataset itself to fix a problem. params: {"operation": "auto|drop_duplicates|fill_missing|drop_missing_rows|drop_column|to_numeric|trim_text|standardize_text|cap_outliers|remove_outliers", "column": "exact column name, or \\"all\\"", "method": "for fill_missing: median|mean|mode|zero|value; for standardize_text: common|lower|upper|title", "value": "the fill value when method is value"}. Use operation "auto" for "clean my data" or "fix everything". Cleaning changes the data for all later questions.
+- "clean_undo": undo the last cleaning step. Use for "undo". params: {}
+- "clean_reset": remove all cleaning and go back to the original data. Use for "reset cleaning", "start over with the original data". params: {}
 - "chat": just answer in words. params: {}
 
 Rules:
@@ -171,6 +178,26 @@ def write_clusters(facts):
     return response.text
 
 
+def write_stat_explanation(facts):
+    prompt = "Statistical test results:\n" + "\n".join(f"- {f}" for f in facts)
+    response = client.models.generate_content(
+        model=MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=(
+                "Explain these statistical test results to a non-technical reader in 3 to "
+                "5 short bullet points. Say clearly whether the result is statistically "
+                "significant at the 5% level (use the conclusion given, do not decide "
+                "yourself), what the p-value means in plain words, and how big the effect "
+                "is (use the effect-size label given). Remind the reader that significant "
+                "does not mean important and that this does not prove cause and effect. "
+                "Use only the given numbers. No intro sentence."
+            ),
+        ),
+    )
+    return response.text
+
+
 def suggest_followups(question, plans, columns_info):
     summary = "; ".join(f"{p.get('action')} {p.get('params')}" for p in plans)[:600]
     prompt = (
@@ -185,8 +212,9 @@ def suggest_followups(question, plans, columns_info):
                 "Suggest exactly 3 short follow-up questions (under 10 words each) the "
                 "user could ask next. A data chatbot answers them with charts, tables, "
                 "heatmaps, insights, dashboards, drivers/predictions/improvement tips, "
-                "or clustering. Use exact column names from the dataset. Do not repeat "
-                "the question just asked, and vary the type of analysis. "
+                "clustering, significance tests, or data quality checks and cleaning. "
+                "Use exact column names from the dataset. Do not repeat the question "
+                "just asked, and vary the type of analysis. "
                 "Reply ONLY with a JSON list of 3 strings."
             ),
             response_mime_type="application/json",

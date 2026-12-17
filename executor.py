@@ -1,6 +1,8 @@
 from data_functions import *
-from brain import write_insights, write_suggestions, write_clusters, repair_plan
+from brain import (write_insights, write_suggestions, write_clusters,
+                   write_stat_explanation, repair_plan)
 from fuzzy import resolve_plan
+from stats_tests import run_stat_test
 
 TWEAK_KEYS = ["chart_type", "horizontal", "sort", "top", "title", "color",
               "show_values", "x_label", "y_label", "bins"]
@@ -82,6 +84,12 @@ def _run_plan(plan, df, last_spec=None):
         if action == "insights":
             facts = compute_facts(df)
             return {"text": write_insights(facts)}
+
+        if action == "stat_test":
+            fig, table, facts, headline = run_stat_test(
+                df, p["group_col"], p["value_col"])
+            text = f"**{headline}**\n\n{write_stat_explanation(facts)}"
+            return {"text": text, "chart": fig, "table": table}
 
         if action == "drivers":
             table, r2 = feature_drivers(df, p["target"])
