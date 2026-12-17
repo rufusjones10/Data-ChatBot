@@ -496,3 +496,65 @@ def classify_data(df, target, threshold=None, inputs=None):
                     "Anything you didn't mention uses the typical value.")
 
     return fig, table, summary
+    # ---------- filters ----------
+def value_hints(df, max_unique=12):
+    """Example values for category columns, so the brain spells filters correctly."""
+    return {c: [str(v) for v in df[c].dropna().unique()[:max_unique]]
+            for c in df.columns
+            if not pd.api.types.is_numeric_dtype(df[c]) and df[c].nunique() <= max_unique}
+
+
+def apply_filters(df, filters):
+    """Returns (filtered_df, labels, problems)."""
+    out = df
+    labels, problems = [], []
+    lower = {c.lower(): c for c in df.columns}
+
+    for f in filters or []:
+        raw_col = f.get("column")
+        col = raw_col if raw_col in df.columns else lower.get(str(raw_col).lower())
+        if col is None:
+            problems.append(f"unknown column '{raw_col}'")
+            continue
+
+        op = f.get("op", "==")
+        val = f.get("value")
+        if isinstance(val, list) and op == "==":
+            op = "in"
+
+        try:
+            if pd.api.types.is_numeric_dtype(out[col]):
+                left = out[col]
+                right = [float(v) for v in val] if isinstance(val, list) else float(val)
+            else:
+                if op in (">", ">=", "<", "<="):
+                    problems.append(f"can't use '{op}' on text column '{col}'")
+                    continue
+                left = out[col].astype(str).str.strip().str.lower()
+                right = ([str(v).strip().lower() for v in val] if isinstance(val, list)
+                         else str(val).strip().lower())
+
+            if op == "==":
+                mask = left == right
+            elif op == "!=":
+                mask = ~left.isin(right) if isinstance(right, list) else left != right
+            elif op == ">":
+                mask = left > right
+            elif op == ">=":
+                mask = left >= right
+            elif op == "<":
+                mask = left < right
+            elif op == "<=":
+                mask = left <= right
+            elif op == "in":
+                mask = left.isin(right if isinstance(right, list) else [right])
+            else:
+                problems.append(f"unknown operator '{op}'")
+                continue
+
+            out = out[mask]
+            labels.append(f"{col} {op} {val}")
+        except Exception:
+            problems.append(f"couldn't apply the filter on '{raw_col}'")
+
+    return out, labels, problems

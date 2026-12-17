@@ -26,14 +26,10 @@ else:
     source = "data.csv"
 
 # ---------- session state ----------
-if "messages" not in st.session_state:
-    st.session_state.messages = []
-if "history" not in st.session_state:
-    st.session_state.history = []
-if "report" not in st.session_state:
-    st.session_state.report = None
-if "suggestions" not in st.session_state:
-    st.session_state.suggestions = []
+for key, default in [("messages", []), ("history", []), ("report", None),
+                     ("suggestions", []), ("filters", [])]:
+    if key not in st.session_state:
+        st.session_state[key] = default
 
 # new file = fresh chat
 if st.session_state.get("source") != source:
@@ -42,31 +38,48 @@ if st.session_state.get("source") != source:
     st.session_state.history = []
     st.session_state.report = None
     st.session_state.suggestions = []
+    st.session_state.filters = []
 
 info = get_columns_info(df)
-
-# ---------- sidebar info ----------
-with st.sidebar:
-    st.header("Your data")
-    st.write(f"{df.shape[0]} rows, {df.shape[1]} columns")
-    st.write(", ".join(df.columns))
-    st.caption(
-        "Try: 'build me a dashboard', 'top 5 by math score', "
-        "'correlation heatmap', 'give me insights', "
-        "'what influences math score', 'group similar students', "
-        "'who is at risk in math', 'find unusual students'"
-    )
+hints = value_hints(df)
 
 
 # ---------- helpers ----------
+def label(f):
+    return f"{f['column']} {f.get('op', '==')} {f['value']}"
+
+
+def active_text():
+    return "; ".join(label(f) for f in st.session_state.filters)
+
+
+def clean_filters(raw):
+    return [f for f in (raw or [])
+            if isinstance(f, dict) and f.get("column") is not None and "value" in f]
+
+
+def merge_filters(active, new):
+    keep = [a for a in active
+            if not any(str(a["column"]).lower() == str(n["column"]).lower()
+                       and a.get("op", "==") == n.get("op", "==") for n in new)]
+    return keep + new
+
+
+def history_text():
+    recent = st.session_state.history[-3:]
+    return "\n".join(
+        f"User: {h['question']}\nFilters: {h['filters']}\nPlan: {h['steps']}"
+        for h in recent)
+
+
 def show(msg, key):
     if msg.get("text"):
         st.markdown(msg["text"])
 
     if msg.get("kpis"):
         cols = st.columns(len(msg["kpis"]))
-        for col, (label, value) in zip(cols, msg["kpis"]):
-            col.metric(label, value)
+        for col, (lab, value) in zip(cols, msg["kpis"]):
+            col.metric(lab, value)
 
     if msg.get("table") is not None:
         t = msg["table"]
@@ -97,10 +110,31 @@ def show(msg, key):
                 cols[k].plotly_chart(fig, width="stretch", key=f"{key}_{j + k}")
 
 
-def history_text():
-    recent = st.session_state.history[-3:]
-    return "\n".join(f"User: {h['question']}\nPlan: {h['steps']}" for h in recent)
+# ---------- sidebar info ----------
+df_view, active_labels, _ = apply_filters(df, st.session_state.filters)
 
+with st.sidebar:
+    st.header("Your data")
+    if active_labels:
+        st.write(f"{len(df_view)} of {len(df)} rows (filtered), {df.shape[1]} columns")
+    else:
+        st.write(f"{df.shape[0]} rows, {df.shape[1]} columns")
+    st.write(", ".join(df.columns))
+    st.caption(
+        "Try: 'build me a dashboard', 'top 5 by math score', "
+        "'correlation heatmap', 'give me insights', "
+        "'what influences math score', 'group similar students', "
+        "'who is at risk in math', 'find unusual students', "
+        "'only look at females' (then 'show everyone again')"
+    )
+
+# ---------- active filter banner ----------
+if st.session_state.filters:
+    c1, c2 = st.columns([6, 1])
+    c1.info("🔎 Active filter: " + " · ".join(label(f) for f in st.session_state.filters))
+    if c2.button("Clear", key="clear_filters"):
+        st.session_state.filters = []
+        st.rerun()
 
 # ---------- draw old messages ----------
 for i, msg in enumerate(st.session_state.messages):
@@ -147,9 +181,48 @@ if question:
 
     try:
         with st.spinner("Thinking..."):
-            plans = ask_brain(question, info, history_text())
-            replies = run_plans(plans, df)
-        st.session_state.history.append({"question": question, "steps": plans})
+            result = ask_brain(question, info, history_text(), active_text(), hints)
+            plans = result["steps"]
+            scope = result["scope"]
+            new = clean_filters(result["filters"])
+
+            one_time = []
+            notes = []
+            if scope == "clear":
+                st.session_state.filters = []
+            elif scope == "sticky":
+                valid = []
+                for n in new:
+                    _, _, pr = apply_filters(df, [n])
+                    if pr:
+                        notes.append(f"Ignored a filter ({', '.join(pr)}).")
+                    else:
+                        valid.append(n)
+                st.session_state.filters = merge_filters(st.session_state.filters, valid)
+            else:
+                one_time = new
+
+            all_filters = st.session_state.filters + one_time
+            run_df, labels, problems = apply_filters(df, all_filters)
+            notes += [f"Ignored a filter ({p})." for p in problems]
+
+            if run_df.empty:
+                replies = [{"text": "No rows match those filters. Loosen them or say "
+                                    "**show everyone again**."}]
+            elif scope == "clear" and not plans:
+                replies = [{"text": "Filters cleared. Showing all rows."}]
+            else:
+                replies = run_plans(plans, run_df)
+                if labels and replies:
+                    note = (f"🔎 *Filtered by {', '.join(labels)} "
+                            f"({len(run_df)} of {len(df)} rows)*")
+                    replies[0]["text"] = note + "\n\n" + (replies[0].get("text") or "")
+            if notes and replies:
+                replies[0]["text"] = ("\n".join(f"*{n}*" for n in notes) + "\n\n"
+                                      + (replies[0].get("text") or ""))
+
+        st.session_state.history.append(
+            {"question": question, "steps": plans, "filters": all_filters})
         try:
             st.session_state.suggestions = suggest_followups(question, plans, info)
         except Exception:
