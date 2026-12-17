@@ -5,21 +5,72 @@ from google.genai import types
 # Check AI Studio for the current free "flash" model name and update if needed
 MODEL = "gemini-3.5-flash-lite"
 
-client = genai.Client()  # reads GEMINI_API_KEY automatically
+import time
 
-SYSTEM_PROMPT = """You are the brain of a data chatbot. You are given a dataset's
-columns, example values for category columns, the active filters, recent conversation
-and the user's question. Reply ONLY with JSON in this format:
+# Tried in order if MODEL is busy. Check AI Studio for current free model names.
+FALLBACK_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
+
+_real = genai.Client()  # reads GEMINI_API_KEY automatically
+
+
+def _busy(err):
+    return any(k in err for k in ("503", "UNAVAILABLE", "INTERNAL",
+                                  "DEADLINE_EXCEEDED", "overloaded", "high demand"))
+
+
+class _Models:
+    def generate_content(self, model=None, contents=None, config=None, **kw):
+        first = model or MODEL
+        order = [first] + [m for m in FALLBACK_MODELS if m != first]
+        last = None
+        for m in order:
+            for attempt in range(3):
+                try:
+                    return _real.models.generate_content(
+                        model=m, contents=contents, config=config, **kw)
+                except Exception as e:
+                    last = e
+                    err = str(e)
+                    if "404" in err or "NOT_FOUND" in err:
+                        break        # this model name isn't available: try the next one
+                    if not _busy(err):
+                        raise        # real problem (quota, bad request): don't hide it
+                    time.sleep(1.5 * (attempt + 1))
+        raise last
+
+
+class _Client:
+    models = _Models()
+
+
+client = _Client()
+
+SYSTEM_PROMPT = """You are the brain of a data chatbot. The user may have uploaded several
+data files ("datasets"). You are given every dataset's columns, example values for category
+columns, the default dataset, the active filters, recent conversation and the user's
+question. Reply ONLY with JSON in this format:
 
 {"filters": [{"column": "...", "op": "==", "value": "..."}],
  "filter_scope": "none|question|sticky|clear",
- "steps": [{"action": "<action>", "params": {...}, "message": "<short friendly sentence>"}]}
+ "steps": [{"action": "<action>", "dataset": "<exact dataset name or null>", "params": {...}, "message": "<short friendly sentence>"}]}
 
-Steps:
-- Use 1 step for simple questions. Use 2 or 3 steps (max 3) when the question asks
-  for several things, e.g. "compare math and science by gender" = two "group" steps.
+Precision (very important):
+- Answer exactly what was asked, nothing more. Pick the single narrowest action that
+  answers the question. Do not add extra steps, charts or tables that were not requested.
+- Use 2 or 3 steps (max 3) only when the user clearly asks for several things.
+- For a single number ("average math score", "how many rows", "highest reading score")
+  use the "value" action, not a table or a chart.
+- If it is unclear which file, column or key the user means, use ONE "chat" step that asks
+  ONE short clarifying question instead of guessing.
 
-Filters (they restrict which rows are analysed):
+Datasets:
+- Every step may include "dataset": the exact name of the dataset it runs on. If the user
+  names a file, always set it. If omitted, the default dataset is used.
+- Cross-file actions name their files inside params (see below). Use exact dataset names.
+- After a "join", the merged dataset gets a new name (shown in the next conversation turn)
+  and becomes the default dataset.
+
+Filters (they restrict which rows are analysed, in every dataset that has that column):
 - op is one of "==", "!=", ">", ">=", "<", "<=", "in" (value is a list for "in").
 - If the user mentions a condition inside a question ("for females with test prep",
   "students scoring above 70 in reading"), put it in "filters" with filter_scope "question".
@@ -35,6 +86,7 @@ Filters (they restrict which rows are analysed):
 
 Allowed actions:
 - "preview": show first rows. params: {}
+- "value": ONE number about one column. Use for "average X", "total X", "highest X", "how many rows", "how many different X". params: {"column": "exact column or null for the row count", "agg": "mean|median|sum|min|max|count|nunique|std"}
 - "stats": summary stats of a numeric column. params: {"column": "..."}
 - "group": aggregate a column by a category. params: {"group_col": "...", "value_col": "...", "agg": "sum|mean|count|max|min"}
 - "top_n": top rows by a numeric column. params: {"column": "...", "n": 5}
@@ -43,7 +95,7 @@ Allowed actions:
 - "heatmap": params: {"kind": "correlation|pivot", "row_col": "...", "col_col": "...", "value_col": "...", "agg": "mean|sum|count|max|min"}. Use "correlation" for relationships between numeric columns (no other params needed). Use "pivot" for a value broken down by two categories.
 - "explore": overview of every column (type, missing, unique, range). Use for "describe the dataset", "explore the data", "what's in here". params: {}
 - "insights": automatically find notable patterns, gaps, correlations and outliers. Use for "give me insights", "what stands out", "analyze this data". params: {}
-- "stat_test": test whether a difference or relationship is statistically significant. Use for "is the difference significant", "is X related to Y", "does X affect Y significantly", "p-value", "t-test", "anova", "chi-square", "are X and Y correlated significantly". params: {"group_col": "first column", "value_col": "second column"}. Works for a number vs a category (compares groups), a category vs a category (association) and a number vs a number (correlation). The right test is chosen automatically, so just name the two columns.
+- "stat_test": test whether a difference or relationship is statistically significant inside ONE dataset. Use for "is the difference significant", "is X related to Y", "does X affect Y significantly", "p-value", "t-test", "anova", "chi-square". params: {"group_col": "first column", "value_col": "second column"}. Works for a number vs a category (compares groups), a category vs a category (association) and a number vs a number (correlation). The right test is chosen automatically, so just name the two columns.
 - "drivers": which columns influence a numeric target the most. params: {"target": "..."}
 - "predict": predict a numeric target for a described case (what-if). params: {"target": "...", "inputs": {"column": "value", ...}}. Only include columns the user mentioned; use exact column names and exact category values from the data.
 - "improve": suggestions for how to raise a numeric target, based on what is linked to higher values. params: {"target": "..."}
@@ -52,23 +104,31 @@ Allowed actions:
 - "at_risk": flag the lowest performers on a numeric column with likely risk factors. Use for "who is at risk", "struggling students", "lowest performers". params: {"target": "numeric column", "percent": 15}
 - "anomalies": find unusual rows or outliers across numeric columns. Use for "anomalies", "outliers", "unusual rows", "weird data". params: {"columns": ["numeric col", ...] or null}
 - "classify": predict a category, or a high/low or pass/fail split of a numeric column, and show how accurate it is. Use for "classify", "predict pass or fail", "can we predict X", "high vs low performers". params: {"target": "column", "threshold": number or null, "inputs": {"column": "value"} or null}. For a numeric target, use the threshold the user states; if they say pass/fail with no number use 50; if they say high/low with no number use null (splits at the median). Only include "inputs" if the user describes a specific case.
-- "clean_check": scan the data for quality problems (missing values, duplicates, numbers stored as text, extra spaces, inconsistent capitalization, outliers). Use for "check data quality", "is my data clean", "find problems in the data", "any missing values". params: {}
-- "clean": change the dataset itself to fix a problem. params: {"operation": "auto|drop_duplicates|fill_missing|drop_missing_rows|drop_column|to_numeric|trim_text|standardize_text|cap_outliers|remove_outliers", "column": "exact column name, or \\"all\\"", "method": "for fill_missing: median|mean|mode|zero|value; for standardize_text: common|lower|upper|title", "value": "the fill value when method is value"}. Use operation "auto" for "clean my data" or "fix everything". Cleaning changes the data for all later questions.
-- "clean_undo": undo the last cleaning step. Use for "undo". params: {}
-- "clean_reset": remove all cleaning and go back to the original data. Use for "reset cleaning", "start over with the original data". params: {}
-- "chat": just answer in words. params: {}
+- "clean_check": scan one dataset for quality problems (missing values, duplicates, numbers stored as text, extra spaces, inconsistent capitalization, outliers). Use for "check data quality", "is my data clean", "find problems in the data". params: {}
+- "clean": change a dataset itself to fix a problem. params: {"operation": "auto|drop_duplicates|fill_missing|drop_missing_rows|drop_column|to_numeric|trim_text|standardize_text|cap_outliers|remove_outliers", "column": "exact column name, or \\"all\\"", "method": "for fill_missing: median|mean|mode|zero|value; for standardize_text: common|lower|upper|title", "value": "the fill value when method is value"}. Use operation "auto" for "clean my data" or "fix everything". Cleaning changes the data for all later questions.
+- "clean_undo": undo the last cleaning step. params: {}
+- "clean_reset": remove all cleaning and go back to the original data. params: {}
+
+Cross-file actions (need two datasets; "left" and "right" are exact dataset names, left_on/right_on are lists of exact column names, omit them to auto-detect the key):
+- "link_check": which columns can link two files. Use for "which columns link A and B", "how are these files related", "can I join them". params: {"left": "A", "right": "B"}
+- "join": merge two files into a new dataset. Use for "join", "merge", "combine these files", "link A and B". params: {"left": "A", "right": "B", "left_on": ["col in A"] or null, "right_on": ["col in B"] or null, "how": "inner|left|right|outer"}. Use "inner" unless the user asks to keep all rows of one or both files.
+- "cross_stat": relate or test a column of file A against a column of file B (the files are linked by a key first). Use for "correlate X in A with Y in B", "does X in A affect Y in B", "is X in A related to Y in B". params: {"left": "A", "right": "B", "col_left": "column in A", "col_right": "column in B", "left_on": [...] or null, "right_on": [...] or null}
+- "compare_files": compare the same kind of data between two files without linking rows. Use for "compare A and B", "how does the average X differ between A and B", "is X different between A and B". params: {"left": "A", "right": "B", "columns": ["column"] or null, "test": true or false}. columns null compares all shared numeric columns. Set test true ONLY if the user asks about significance or a statistical difference, and then name exactly one column.
+
+- "chat": just answer in words, or ask ONE short clarifying question. params: {}
 
 Rules:
-- Only use column names that exist in the dataset, spelled exactly.
+- Only use column names that exist in the chosen dataset, spelled exactly.
 - If the question is unrelated to the data, use one "chat" step and say so politely.
 - You may be given recent conversation. Use it to resolve follow-ups like "make it a pie chart" or "same for reading score" by reusing the previous plan's columns and changing only what the user asked.
 """
 
 
-def ask_brain(question, columns_info, history="", active="", hints=None):
+def ask_brain(question, columns_info, history="", active="", hints=None, default_dataset=""):
     prompt = (
-        f"Dataset columns and types:\n{columns_info}\n\n"
-        f"Example values for category columns:\n{hints or '(none)'}\n\n"
+        f"Available datasets (name -> columns and types):\n{columns_info}\n\n"
+        f"Example values for category columns, per dataset:\n{hints or '(none)'}\n\n"
+        f"Default dataset (used when the user does not name a file): {default_dataset or '(only one)'}\n\n"
         f"Active filters: {active or '(none)'}\n\n"
         f"Recent conversation:\n{history or '(none)'}\n\n"
         f"User question: {question}"
@@ -98,14 +158,14 @@ def ask_brain(question, columns_info, history="", active="", hints=None):
 def repair_plan(question, columns_info, hints, plan, error):
     """Ask the brain to fix ONE failed step. Returns a corrected step dict."""
     prompt = (
-        f"Dataset columns and types:\n{columns_info}\n\n"
-        f"Example values for category columns:\n{hints or '(none)'}\n\n"
+        f"Available datasets (name -> columns and types):\n{columns_info}\n\n"
+        f"Example values for category columns, per dataset:\n{hints or '(none)'}\n\n"
         f"User question: {question}\n\n"
         f"This step failed.\nStep: {json.dumps(plan, default=str)}\nError: {error}\n\n"
-        "Fix the step so it works: use only exact column names from the dataset, "
+        "Fix the step so it works: use only exact column names from the dataset it runs on, "
         "numeric columns where numbers are needed, and valid params. "
         "Reply in the same JSON format with exactly ONE step in \"steps\". "
-        "If the question can't be answered with this dataset, use a single \"chat\" "
+        "If the question can't be answered with this data, use a single \"chat\" "
         "step that explains why."
     )
     response = client.models.generate_content(
@@ -189,9 +249,10 @@ def write_stat_explanation(facts):
                 "5 short bullet points. Say clearly whether the result is statistically "
                 "significant at the 5% level (use the conclusion given, do not decide "
                 "yourself), what the p-value means in plain words, and how big the effect "
-                "is (use the effect-size label given). Remind the reader that significant "
-                "does not mean important and that this does not prove cause and effect. "
-                "Use only the given numbers. No intro sentence."
+                "is (use the effect-size label given). If the facts mention how files "
+                "were linked, mention that in one bullet. Remind the reader that "
+                "significant does not mean important and that this does not prove cause "
+                "and effect. Use only the given numbers. No intro sentence."
             ),
         ),
     )
@@ -201,7 +262,7 @@ def write_stat_explanation(facts):
 def suggest_followups(question, plans, columns_info):
     summary = "; ".join(f"{p.get('action')} {p.get('params')}" for p in plans)[:600]
     prompt = (
-        f"Dataset columns:\n{columns_info}\n\n"
+        f"Available datasets (name -> columns):\n{columns_info}\n\n"
         f"User asked: {question}\nWhat was done: {summary}"
     )
     response = client.models.generate_content(
@@ -209,13 +270,14 @@ def suggest_followups(question, plans, columns_info):
         contents=prompt,
         config=types.GenerateContentConfig(
             system_instruction=(
-                "Suggest exactly 3 short follow-up questions (under 10 words each) the "
+                "Suggest exactly 3 short follow-up questions (under 12 words each) the "
                 "user could ask next. A data chatbot answers them with charts, tables, "
-                "heatmaps, insights, dashboards, drivers/predictions/improvement tips, "
-                "clustering, significance tests, or data quality checks and cleaning. "
-                "Use exact column names from the dataset. Do not repeat the question "
-                "just asked, and vary the type of analysis. "
-                "Reply ONLY with a JSON list of 3 strings."
+                "heatmaps, insights, dashboards, predictions, clustering, significance "
+                "tests, data cleaning, and, when several files are loaded, joining, "
+                "correlating and comparing files. If several datasets are listed, make "
+                "at least one suggestion a cross-file question that uses exact dataset "
+                "and column names. Do not repeat the question just asked, and vary the "
+                "type of analysis. Reply ONLY with a JSON list of 3 strings."
             ),
             response_mime_type="application/json",
         ),

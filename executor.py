@@ -1,3 +1,6 @@
+import numpy as np
+import pandas as pd
+
 from data_functions import *
 from brain import (write_insights, write_suggestions, write_clusters,
                    write_stat_explanation, repair_plan)
@@ -6,6 +9,11 @@ from stats_tests import run_stat_test
 
 TWEAK_KEYS = ["chart_type", "horizontal", "sort", "top", "title", "color",
               "show_values", "x_label", "y_label", "bins"]
+
+VALUE_NAMES = {"mean": "Average", "median": "Median", "sum": "Total",
+               "min": "Minimum", "max": "Maximum", "std": "Standard deviation of",
+               "count": "Number of non-missing values in",
+               "nunique": "Number of distinct values in"}
 
 
 def _run_plan(plan, df, last_spec=None):
@@ -18,6 +26,25 @@ def _run_plan(plan, df, last_spec=None):
     try:
         if action == "preview":
             return {"text": msg, "table": df.head(10)}
+
+        if action == "value":
+            col = p.get("column")
+            if not col:
+                return {"text": f"**{len(df):,}** rows and **{df.shape[1]}** columns."}
+            agg = str(p.get("agg") or "mean").lower()
+            if agg not in VALUE_NAMES:
+                raise ValueError(f"Unknown calculation '{agg}'.")
+            s = df[col]
+            if agg in ("mean", "median", "sum", "std") and not pd.api.types.is_numeric_dtype(s):
+                raise ValueError(f"'{col}' isn't numeric, so its {agg} can't be computed.")
+            v = getattr(s, agg)()
+            if isinstance(v, (int, np.integer)):
+                shown = f"{int(v):,}"
+            elif isinstance(v, (float, np.floating)):
+                shown = f"{float(v):,.2f}"
+            else:
+                shown = str(v)
+            return {"text": f"{VALUE_NAMES[agg]} **{col}** = **{shown}** ({len(df):,} rows)"}
 
         if action == "stats":
             return {"text": msg, "table": get_stats(df, p["column"]).to_frame()}
