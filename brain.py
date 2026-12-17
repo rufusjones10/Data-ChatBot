@@ -49,6 +49,7 @@ Allowed actions:
 - "anomalies": find unusual rows or outliers across numeric columns. Use for "anomalies", "outliers", "unusual rows", "weird data". params: {"columns": ["numeric col", ...] or null}
 - "classify": predict a category, or a high/low or pass/fail split of a numeric column, and show how accurate it is. Use for "classify", "predict pass or fail", "can we predict X", "high vs low performers". params: {"target": "column", "threshold": number or null, "inputs": {"column": "value"} or null}. For a numeric target, use the threshold the user states; if they say pass/fail with no number use 50; if they say high/low with no number use null (splits at the median). Only include "inputs" if the user describes a specific case.
 - "chat": just answer in words. params: {}
+- "tweak": modify the most recent chart instead of making a new one. Use for "make it horizontal", "sort descending", "top 5 only", "show all", "change the title to ...", "make it red", "show the values", "change it to a pie chart", "rename the x axis". Do NOT use "chart" for these. params: include ONLY the keys the user wants to change: {"chart_type": "bar|line|pie", "horizontal": true or false, "sort": "asc|desc|none", "top": number (0 = show all), "title": "...", "color": "css color name or hex", "show_values": true or false, "x_label": "label of the category axis", "y_label": "label of the value axis", "bins": number (histograms only)}
 
 Rules:
 - Only use column names that exist in the dataset, spelled exactly.

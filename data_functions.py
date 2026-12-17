@@ -558,3 +558,64 @@ def apply_filters(df, filters):
             problems.append(f"couldn't apply the filter on '{raw_col}'")
 
     return out, labels, problems
+# ---------- rebuildable charts (used by chart + tweak) ----------
+def build_chart(spec):
+    d = spec["data"].copy()
+    ct = spec.get("chart_type", "bar")
+    x, y = spec.get("x"), spec.get("y")
+    title = spec.get("title")
+    horizontal = bool(spec.get("horizontal")) and ct == "bar"
+    show_vals = bool(spec.get("show_values"))
+
+    if ct == "histogram":
+        fig = px.histogram(d, x=x, nbins=spec.get("bins"), title=title,
+                           text_auto=show_vals)
+    else:
+        if y is None:
+            raise ValueError("This chart can't be changed into that type. "
+                             "Ask for a new chart instead.")
+
+        # sort / top N (not for line charts, where order matters)
+        if ct != "line":
+            sort, top = spec.get("sort"), spec.get("top")
+            if (sort or top) and pd.api.types.is_numeric_dtype(d[y]):
+                d = d.sort_values(y, ascending=(sort == "asc"))
+                if top:
+                    d = d.head(int(top))
+
+        if ct == "line":
+            fig = px.line(d, x=x, y=y, title=title, markers=True)
+            if show_vals:
+                fig.update_traces(mode="lines+markers+text", texttemplate="%{y:.1f}",
+                                  textposition="top center")
+        elif ct == "pie":
+            fig = px.pie(d, names=x, values=y, title=title)
+        elif horizontal:
+            fig = px.bar(d, x=y, y=x, orientation="h", title=title, text_auto=show_vals)
+            fig.update_yaxes(autorange="reversed")
+        else:
+            fig = px.bar(d, x=x, y=y, title=title, text_auto=show_vals)
+
+    color = spec.get("color")
+    if color and ct != "pie":
+        try:
+            if ct == "line":
+                fig.update_traces(line_color=color)
+            else:
+                fig.update_traces(marker_color=color)
+        except Exception:
+            pass  # unknown color name: keep the default
+
+    xl, yl = spec.get("x_label"), spec.get("y_label")
+    if ct != "pie":
+        if horizontal:
+            if xl:
+                fig.update_yaxes(title_text=xl)
+            if yl:
+                fig.update_xaxes(title_text=yl)
+        else:
+            if xl:
+                fig.update_xaxes(title_text=xl)
+            if yl:
+                fig.update_yaxes(title_text=yl)
+    return fig

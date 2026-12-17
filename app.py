@@ -212,7 +212,7 @@ if question:
             elif scope == "clear" and not plans:
                 replies = [{"text": "Filters cleared. Showing all rows."}]
             else:
-                replies = run_plans(plans, run_df)
+                replies = run_plans(plans, run_df, next((m["spec"] for m in reversed(st.session_state.messages) if m.get("spec")), None))
                 if labels and replies:
                     note = (f"🔎 *Filtered by {', '.join(labels)} "
                             f"({len(run_df)} of {len(df)} rows)*")

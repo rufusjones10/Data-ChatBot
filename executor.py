@@ -1,10 +1,13 @@
 from data_functions import *
 from brain import write_insights, write_suggestions, write_clusters
 
+TWEAK_KEYS = ["chart_type", "horizontal", "sort", "top", "title", "color",
+              "show_values", "x_label", "y_label", "bins"]
 
-def run_plan(plan, df):
+
+def run_plan(plan, df, last_spec=None):
     """Takes the brain's JSON plan, runs the matching function,
-    returns {"text": ..., "table": ..., "chart": ...}"""
+    returns {"text": ..., "table": ..., "chart": ..., "spec": ...}"""
     action = plan.get("action")
     p = plan.get("params") or {}
     msg = plan.get("message", "")
@@ -28,25 +31,41 @@ def run_plan(plan, df):
             x, y, agg = p.get("x"), p.get("y"), p.get("agg")
 
             if ct == "histogram":
-                return {"text": msg, "chart": histogram(df, x, f"Distribution of {x}")}
-
-            if y is None:
-                data = df[x].value_counts().reset_index()
-                data.columns = [x, "count"]
-                y = "count"
-            elif agg:
-                data = group_stat(df, x, y, agg)
+                spec = {"chart_type": "histogram", "data": df, "x": x, "y": None,
+                        "title": f"Distribution of {x}"}
             else:
-                data = df
+                if y is None:
+                    data = df[x].value_counts().reset_index()
+                    data.columns = [x, "count"]
+                    y = "count"
+                elif agg:
+                    data = group_stat(df, x, y, agg)
+                else:
+                    data = df
+                spec = {"chart_type": ct, "data": data, "x": x, "y": y,
+                        "title": f"{y} by {x}"}
+            return {"text": msg, "chart": build_chart(spec), "spec": spec}
 
-            title = f"{y} by {x}"
-            if ct == "line":
-                fig = line_chart(data, x, y, title)
-            elif ct == "pie":
-                fig = pie_chart(data, x, y, title)
-            else:
-                fig = bar_chart(data, x, y, title)
-            return {"text": msg, "chart": fig}
+        if action == "tweak":
+            if last_spec is None:
+                return {"text": "There's no chart to adjust yet. "
+                                "Ask for a bar, line, pie or histogram first."}
+            if (p.get("chart_type") == "histogram"
+                    and last_spec["chart_type"] != "histogram"):
+                return {"text": "I can't turn that chart into a histogram. "
+                                "Ask for a histogram of a numeric column instead."}
+            spec = dict(last_spec)
+            for k in TWEAK_KEYS:
+                v = p.get(k)
+                if v is None:
+                    continue
+                if k == "top" and int(v) <= 0:
+                    spec["top"] = None
+                elif k == "sort" and v == "none":
+                    spec["sort"] = None
+                else:
+                    spec[k] = v
+            return {"text": msg, "chart": build_chart(spec), "spec": spec}
 
         if action == "heatmap":
             if p.get("kind") == "pivot":
@@ -115,6 +134,12 @@ def run_plan(plan, df):
         return {"text": f"Couldn't do that: {e}"}
 
 
-def run_plans(plans, df):
-    """Run up to 3 steps and return a list of replies."""
-    return [run_plan(p, df) for p in plans[:3]]
+def run_plans(plans, df, last_spec=None):
+    """Run up to 3 steps. Each chart step updates the spec the next tweak builds on."""
+    replies, spec = [], last_spec
+    for p in plans[:3]:
+        r = run_plan(p, df, spec)
+        if r.get("spec"):
+            spec = r["spec"]
+        replies.append(r)
+    return replies
