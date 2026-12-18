@@ -1,5 +1,5 @@
-import io
-from pathlib import Path
+import hmac
+import os
 
 import pandas as pd
 import streamlit as st
@@ -8,71 +8,222 @@ from cleaning import ALL_COLUMNS, apply_op, apply_ops, auto_clean, scan_issues
 from brain import ask_brain, suggest_followups
 from executor import run_plans
 from fuzzy import resolve_column, resolve_value
+from loaders import ACCEPTED, load_file
 from multi import MULTI_ACTIONS, pick_dataset, run_multi
 from report import build_report
+import storage
 
 st.set_page_config(page_title="Data Chatbot", page_icon="📊", layout="wide")
 st.title("📊 Data Chatbot")
+
+
+# ---------- optional password gate (set APP_PASSWORD in secrets to turn it on) ----------
+def password_gate():
+    pw = None
+    try:
+        pw = st.secrets.get("APP_PASSWORD")
+    except Exception:
+        pw = None
+    pw = pw or os.environ.get("APP_PASSWORD")
+    if not pw or st.session_state.get("authed"):
+        return
+    entered = st.text_input("Password", type="password")
+    if entered:
+        if hmac.compare_digest(str(entered), str(pw)):
+            st.session_state.authed = True
+            st.rerun()
+        st.error("Wrong password.")
+    st.stop()
+
+
+password_gate()
 
 STARTERS = ["Build me a dashboard", "Give me insights", "Check data quality"]
 MULTI_STARTERS = ["Which columns link my files?", "Compare my files",
                   "Join my files"]
 CLEAN_ACTIONS = {"clean_check", "clean", "clean_undo", "clean_reset"}
 
-
-# ---------- load data (one or more CSV files) ----------
-@st.cache_data(show_spinner=False)
-def read_csv_bytes(data):
-    try:
-        return pd.read_csv(io.BytesIO(data))
-    except UnicodeDecodeError:
-        return pd.read_csv(io.BytesIO(data), encoding="latin-1")
-
-
-with st.sidebar:
-    uploads = st.file_uploader("Upload one or more CSV files", type="csv",
-                               accept_multiple_files=True)
-
-raw_dfs = {}
-source = "default"
-if uploads:
-    source = "|".join(f"{f.name}:{f.size}" for f in uploads)
-    for f in uploads:
-        stem = Path(f.name).stem
-        name, i = stem, 2
-        while name in raw_dfs:
-            name = f"{stem} ({i})"
-            i += 1
-        try:
-            raw_dfs[name] = read_csv_bytes(f.getvalue())
-        except Exception as e:
-            st.sidebar.error(f"Couldn't read {f.name}: {e}")
-if not raw_dfs:
-    raw_dfs["data"] = load_data()
-    source = "default"
-
 # ---------- session state ----------
 for key, default in [("messages", []), ("history", []), ("report", None),
                      ("suggestions", []), ("filters", []), ("clean_ops", {}),
-                     ("derived", {}), ("active_ds", None)]:
+                     ("derived", {}), ("active_ds", None), ("selected_tables", []),
+                     ("saved_names", {}), ("db_version", 0)]:
     if key not in st.session_state:
         st.session_state[key] = default
 
-# new file set = fresh chat
-if st.session_state.get("source") != source:
-    st.session_state.source = source
-    st.session_state.messages = []
-    st.session_state.history = []
-    st.session_state.report = None
-    st.session_state.suggestions = []
-    st.session_state.filters = []
-    st.session_state.clean_ops = {}
-    st.session_state.derived = {}
-    st.session_state.active_ds = None
+
+# ---------- database + cached loaders ----------
+@st.cache_resource(show_spinner=False)
+def get_engine():
+    return storage.make_engine()
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def cached_tables(version):
+    return storage.table_info(get_engine())
+
+
+@st.cache_data(ttl=600, max_entries=30, show_spinner="Loading table...")
+def cached_table(table, version):
+    return storage.load_table(get_engine(), table)
+
+
+@st.cache_data(show_spinner="Reading file...", max_entries=20)
+def parse_file(filename, data):
+    return load_file(filename, data)
+
+
+try:
+    engine, db_error = get_engine(), None
+except Exception as e:
+    engine = None
+    db_error = str(e).replace(storage.db_url(), "[hidden]")[:300]
+
+can_write = engine is not None and storage.is_writable(engine)
+tables, names_t = [], []
+flash = st.session_state.pop("flash", None)
+
+# ---------- sidebar: database (primary) ----------
+with st.sidebar:
+    st.header("🗄️ Database")
+    if flash:
+        st.success(flash)
+    if engine is None:
+        st.error("Couldn't connect to the database.")
+        st.caption(db_error or "")
+        st.caption("You can still analyze uploaded files below.")
+    else:
+        st.caption(f"Connected: {storage.describe(engine)}")
+        if storage.is_sqlite(engine):
+            st.caption("⚠️ Local SQLite file. On Streamlit Cloud it resets when the app "
+                       "restarts. Set DATABASE_URL in Secrets for a permanent database.")
+        if not can_write:
+            st.caption("Read-only connection: saving is disabled.")
+        try:
+            tables = cached_tables(st.session_state.db_version)
+        except Exception as e:
+            st.error(f"Couldn't list tables: {str(e)[:200]}")
+        names_t = [t["table"] for t in tables]
+
+        add = st.session_state.pop("add_tables", [])
+        picked = [t for t in list(st.session_state.selected_tables) + list(add) if t in names_t]
+        st.session_state.selected_tables = list(dict.fromkeys(picked))
+        label_of = {t["table"]: f'{t["table"]} ({t["rows"]:,} rows × {t["columns"]})'
+                    for t in tables}
+        st.multiselect("Tables to analyze", names_t, key="selected_tables",
+                       format_func=lambda t: label_of.get(t, t),
+                       placeholder="Choose one or more tables")
+        if not names_t:
+            st.caption("No tables yet. Upload files below and save them, "
+                       "or load the sample data.")
+        if st.button("🔄 Refresh table list", key="refresh_tables"):
+            st.session_state.db_version += 1
+            st.rerun()
+
+# ---------- sidebar: upload (secondary) ----------
+uploaded_dfs, upload_src = {}, {}
+
+
+def ukey(n):
+    return f"{upload_src[n]}::{n}::{len(uploaded_dfs[n])}"
+
+
+with st.sidebar:
+    with st.expander("⬆️ Upload files (optional)",
+                     expanded=(engine is None or not names_t)):
+        uploads = st.file_uploader(
+            "CSV, Excel, JSON, PDF, Word, HTML, XML, Parquet or SQLite files",
+            type=ACCEPTED, accept_multiple_files=True, key="uploader")
+        for f in uploads or []:
+            try:
+                frames, notes = parse_file(f.name, f.getvalue())
+            except Exception as e:
+                st.error(f"{f.name}: {e}")
+                continue
+            for note in notes:
+                st.warning(f"{f.name}: {note}")
+            for n, d in frames.items():
+                name, i = n, 2
+                while name in uploaded_dfs:
+                    name = f"{n} ({i})"
+                    i += 1
+                uploaded_dfs[name] = d
+                upload_src[name] = f.name
+
+        for n, d in uploaded_dfs.items():
+            done = " ✅ saved" if ukey(n) in st.session_state.saved_names else ""
+            st.caption(f"{n}: {len(d):,} rows × {d.shape[1]} columns{done}")
+
+        pending_save = [n for n in uploaded_dfs
+                        if ukey(n) not in st.session_state.saved_names]
+        if pending_save and can_write:
+            overwrite = st.checkbox("Replace tables with the same name "
+                                    "(only ones created here)", key="overwrite_tables")
+            if st.button("💾 Save to the database", key="save_uploads"):
+                added, errors = [], []
+                for n in pending_save:
+                    try:
+                        t = storage.save_df(engine, uploaded_dfs[n], n,
+                                            source=upload_src[n], overwrite=overwrite)
+                        st.session_state.saved_names[ukey(n)] = t
+                        added.append(t)
+                    except Exception as e:
+                        errors.append(f"{n}: {str(e)[:150]}")
+                if added:
+                    st.session_state.db_version += 1
+                    st.session_state.add_tables = added
+                    msg = f"Saved {len(added)} table(s) to the database."
+                    if errors:
+                        msg += " Failed: " + "; ".join(errors)
+                    st.session_state.flash = msg
+                    st.rerun()
+                else:
+                    st.error("Couldn't save: " + "; ".join(errors))
+
+# ---------- assemble the datasets: database tables first, then temporary uploads ----------
+raw_dfs = {}
+for t in st.session_state.selected_tables:
+    try:
+        df_t, total = cached_table(t, st.session_state.db_version)
+    except Exception as e:
+        st.sidebar.error(f"Couldn't load {t}: {str(e)[:150]}")
+        continue
+    raw_dfs[t] = df_t
+    if total > len(df_t):
+        st.sidebar.warning(f"{t}: using the first {len(df_t):,} of {total:,} rows.")
+
+for n, d in uploaded_dfs.items():
+    if ukey(n) in st.session_state.saved_names:
+        continue
+    name, i = n, 2
+    while name in raw_dfs:
+        name = f"{n} ({i})"
+        i += 1
+    raw_dfs[name] = d
+
+if not raw_dfs:
+    st.info("👈 Pick one or more tables from the **Database** in the sidebar, or open "
+            "**Upload files**. Any file with a table works: CSV, Excel, JSON, PDF, Word, "
+            "HTML, XML, Parquet or SQLite.")
+    if can_write and st.button("Load the sample dataset into the database"):
+        try:
+            t = storage.save_df(engine, load_data(), "students_performance",
+                                source="sample data", overwrite=True)
+            st.session_state.db_version += 1
+            st.session_state.add_tables = [t]
+        except Exception as e:
+            st.error(f"Couldn't load the sample data: {e}")
+        else:
+            st.rerun()
+    st.stop()
+
+for n in list(st.session_state.clean_ops):
+    if n not in raw_dfs and n not in st.session_state.derived:
+        del st.session_state.clean_ops[n]
 
 
 def current_datasets():
-    """Uploaded + merged datasets, with each one's cleaning steps replayed."""
+    """Selected tables + uploads + merged datasets, with cleaning steps replayed."""
     base = {**raw_dfs, **st.session_state.derived}
     return {n: apply_ops(d, st.session_state.clean_ops.get(n, []))
             for n, d in base.items()}
@@ -260,8 +411,8 @@ with st.sidebar:
     logged = {n: o for n, o in st.session_state.clean_ops.items()
               if o and n in datasets}
     if logged:
-        total = sum(len(o) for o in logged.values())
-        with st.expander(f"🧹 Cleaning log ({total})"):
+        total_ops = sum(len(o) for o in logged.values())
+        with st.expander(f"🧹 Cleaning log ({total_ops})"):
             for n, o in logged.items():
                 st.write(f"**{n}**")
                 for step in o:
@@ -284,12 +435,54 @@ with st.sidebar:
                 file_name=f"{n}.csv", mime="text/csv",
                 key=f"dl_merged_{n}")
 
+    if can_write:
+        to_save = {}
+        for n in datasets:
+            if n in st.session_state.derived:
+                to_save[n] = n
+            elif st.session_state.clean_ops.get(n):
+                to_save[n] = f"{n}_cleaned"
+        if to_save:
+            with st.expander("💾 Save results to the database"):
+                for n, tname in to_save.items():
+                    if st.button(f"Save {n} as {tname}", key=f"save_res_{n}"):
+                        ok = False
+                        try:
+                            t = storage.save_df(engine, datasets[n], tname,
+                                                source="chatbot result")
+                            st.session_state.db_version += 1
+                            st.session_state.flash = (
+                                f"Saved as table {t}. Pick it in the table list to "
+                                "load it later.")
+                            ok = True
+                        except Exception as e:
+                            st.error(f"Couldn't save: {str(e)[:150]}")
+                        if ok:
+                            st.rerun()
+
+        mine = [t["table"] for t in tables if t.get("mine")]
+        if mine:
+            with st.expander("🗑 Delete tables created here"):
+                victim = st.selectbox("Table", mine, key="victim")
+                sure = st.checkbox("I understand this can't be undone", key="sure_delete")
+                if st.button("Delete table", key="delete_table") and sure:
+                    ok = False
+                    try:
+                        storage.delete_table(engine, victim)
+                        st.session_state.db_version += 1
+                        st.session_state.flash = f"Deleted table {victim}."
+                        ok = True
+                    except Exception as e:
+                        st.error(f"Couldn't delete: {str(e)[:150]}")
+                    if ok:
+                        st.rerun()
+
     st.caption(
         "Try: 'average math score', 'top 5 by math score', 'build me a dashboard', "
         "'is the gender gap in math significant', 'only look at females' "
         "(then 'show everyone again'), 'check data quality' then 'clean my data'. "
-        "With several files: 'which columns link A and B', 'join A and B', "
-        "'correlate math score in A with reading score in B', 'compare A and B'."
+        "With several tables or files: 'which columns link A and B', 'join A and B', "
+        "'correlate math score in A with reading score in B', 'compare A, B and C'."
     )
 
 # ---------- active filter banner ----------
@@ -305,7 +498,7 @@ for i, msg in enumerate(st.session_state.messages):
     with st.chat_message(msg["role"]):
         show(msg, key=f"old_{i}")
 
-# ---------- report (sidebar) ----------
+# ---------- report and clear chat (sidebar) ----------
 with st.sidebar:
     st.divider()
     if st.session_state.messages and st.button("📄 Build report", key="build_report"):
@@ -318,6 +511,12 @@ with st.sidebar:
             mime="text/html",
             key="download_report",
         )
+    if st.session_state.messages and st.button("🗑 Clear chat", key="clear_chat"):
+        st.session_state.messages = []
+        st.session_state.history = []
+        st.session_state.suggestions = []
+        st.session_state.report = None
+        st.rerun()
 
 # ---------- follow-up buttons ----------
 if st.session_state.messages:

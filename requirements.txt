@@ -4,3 +4,10 @@ streamlit
 google-genai
 scikit-learn
 scipy
+sqlalchemy
+psycopg2-binary
+openpyxl
+xlrd
+pdfplumber
+python-docx
+lxml

@@ -223,3 +223,7 @@ __marimo__/
 .streamlit/secrets.toml
 messy.csv
 test_*.csv
+.streamlit/secrets.toml
+chatbot.db
+check.db
+test_marks.*
