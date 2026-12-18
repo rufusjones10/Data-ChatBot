@@ -199,17 +199,14 @@ def handle_clean(plan, ds_name, cdf, multi):
           "method": p.get("method"), "value": p.get("value")}
     try:
         _, desc, changed = apply_op(cdf, op)
-        except Exception as e:
-        err = str(e)
-        if "429" in err or "RESOURCE_EXHAUSTED" in err:
-            text = ("The free Gemini quota is used up for now. "
-                    "Wait a minute (or until tomorrow) and try again.")
-        elif "503" in err or "UNAVAILABLE" in err:
-            text = ("Gemini is very busy right now. "
-                    "Please ask the same question again in a few seconds.")
-        else:
-            text = f"Something went wrong: {err}"
-        replies = [{"text": text}]
+    except Exception as e:
+        return {"text": f"Couldn't apply that fix: {e}"}
+    if not changed:
+        return {"text": desc}
+    op["desc"] = desc
+    ops.append(op)
+    return {"text": f"✅ {desc}{tag}\n\nSay **undo** to revert it."}
+
 
 def show(msg, key):
     if msg.get("text"):
@@ -447,6 +444,9 @@ if question:
         if "429" in err or "RESOURCE_EXHAUSTED" in err:
             text = ("The free Gemini quota is used up for now. "
                     "Wait a minute (or until tomorrow) and try again.")
+        elif "503" in err or "UNAVAILABLE" in err:
+            text = ("Gemini is very busy right now. "
+                    "Please ask the same question again in a few seconds.")
         else:
             text = f"Something went wrong: {err}"
         replies = [{"text": text}]

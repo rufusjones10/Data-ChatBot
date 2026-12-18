@@ -60,6 +60,26 @@ def _two(p, datasets):
     return a, b
 
 
+def _files(p, datasets):
+    """Two or more files for a comparison. No files named means all uploaded files."""
+    want = _as_list(p.get("files"))
+    if not want and p.get("left") and p.get("right"):
+        want = [p["left"], p["right"]]
+    if want:
+        out = []
+        for w in want:
+            n = pick_dataset(w, datasets)
+            if n not in out:
+                out.append(n)
+    else:
+        out = [n for n in datasets if " + " not in n]
+        if len(out) < 2:
+            out = list(datasets)
+    if len(out) < 2:
+        raise ValueError("Upload at least two files to compare.")
+    return out
+
+
 def _unique_name(base, datasets):
     name, i = base, 2
     while name in datasets:
@@ -308,111 +328,132 @@ def _cross_stat(p, datasets):
     return {"text": text, "chart": fig, "table": table}
 
 
+def _lab(item):
+    vals = list(dict.fromkeys(item.values()))
+    return vals[0] if len(vals) == 1 else " / ".join(map(str, vals))
+
+
 def _compare(p, datasets):
-    na, nb = _two(p, datasets)
-    a, b = datasets[na], datasets[nb]
+    """Compare the same data across 2 or more files in ONE chart and ONE table."""
+    files = _files(p, datasets)
+    dfs = {n: datasets[n] for n in files}
     want = _as_list(p.get("columns"))
     test = bool(p.get("test"))
     isnum = pd.api.types.is_numeric_dtype
+    sizes = ", ".join(f"{n} ({len(d):,} rows)" for n, d in dfs.items())
 
-    pairs = []
+    # items: one per compared column, each mapping file -> that file's column name
+    items = []
     if want:
         for c in want:
-            ca = resolve_column(c, list(a.columns))
-            cb = resolve_column(c, list(b.columns))
-            if ca is None or cb is None:
-                raise ValueError(
-                    f"'{c}' isn't in both files. {na}: {', '.join(map(str, a.columns))}. "
-                    f"{nb}: {', '.join(map(str, b.columns))}.")
-            pairs.append((ca, cb))
+            item, missing = {}, []
+            for n, d in dfs.items():
+                r = resolve_column(c, list(d.columns))
+                if r is None:
+                    missing.append(n)
+                else:
+                    item[n] = r
+            if missing:
+                raise ValueError(f"'{c}' isn't in: {', '.join(missing)}. "
+                                 "Check the column name in those files.")
+            items.append(item)
     else:
-        low_b = {str(c).lower(): c for c in b.columns}
-        for ca in a.columns:
-            cb = low_b.get(str(ca).lower())
-            if cb is not None and isnum(a[ca]) and isnum(b[cb]):
-                pairs.append((ca, cb))
-        if not pairs:
+        lows = {n: {str(x).lower(): x for x in d.columns} for n, d in dfs.items()}
+        first = files[0]
+        for c in dfs[first].columns:
+            item, ok = {first: c}, True
+            for n in files[1:]:
+                m = lows[n].get(str(c).lower())
+                if m is None:
+                    ok = False
+                    break
+                item[n] = m
+            if ok and all(isnum(dfs[n][col]) for n, col in item.items()):
+                items.append(item)
+        if not items:
             raise ValueError("The files share no numeric columns with the same name. "
                              "Name the columns to compare.")
 
-    # ----- significance test across files -----
+    # ----- significance test across all files -----
     if test:
-        if len(pairs) != 1:
+        if len(items) != 1:
             raise ValueError("A significance test compares one column at a time. "
                              "Name a single column.")
-        ca, cb = pairs[0]
+        item = items[0]
+        lab = _lab(item)
         stacked = pd.concat(
-            [pd.DataFrame({"source file": na, ca: a[ca].values}),
-             pd.DataFrame({"source file": nb, ca: b[cb].values})],
-            ignore_index=True)
-        fig, table, facts, headline = run_stat_test(stacked, "source file", ca)
-        facts = [f"Comparing '{ca}' in file '{na}' with '{cb}' in file '{nb}'. "
-                 "The rows are treated as two separate groups."] + facts
+            [pd.DataFrame({"source file": n, lab: dfs[n][col].values})
+             for n, col in item.items()], ignore_index=True)
+        fig, table, facts, headline = run_stat_test(stacked, "source file", lab)
+        facts = [f"Comparing '{lab}' across the files {', '.join(files)}. "
+                 "Each file is treated as a separate group."] + facts
         return {"text": f"**{headline}**\n\n{write_stat_explanation(facts)}",
                 "chart": fig, "table": table}
 
-    # ----- categorical column: compare shares -----
-    if not all(isnum(a[ca]) and isnum(b[cb]) for ca, cb in pairs):
-        if len(pairs) != 1:
+    # ----- category column: shares side by side in one chart -----
+    if not all(isnum(dfs[n][col]) for it in items for n, col in it.items()):
+        if len(items) != 1:
             raise ValueError("Compare category columns one at a time. Name a single column.")
-        ca, cb = pairs[0]
-        sa = a[ca].astype(str).value_counts(normalize=True) * 100
-        sb = b[cb].astype(str).value_counts(normalize=True) * 100
-        cats = sorted(set(sa.index) | set(sb.index))
-        table = pd.DataFrame({
-            "category": cats,
-            f"{na} %": [round(float(sa.get(c, 0)), 1) for c in cats],
-            f"{nb} %": [round(float(sb.get(c, 0)), 1) for c in cats]})
-        diff_col = f"difference ({nb} − {na}) pp"
-        table[diff_col] = (table[f"{nb} %"] - table[f"{na} %"]).round(1)
-        fig = px.bar(table.melt(id_vars="category", value_vars=[f"{na} %", f"{nb} %"],
-                                var_name="file", value_name="share %"),
-                     x="category", y="share %", color="file", barmode="group",
-                     title=f"{ca}: share of rows by category")
-        big = table.iloc[table[diff_col].abs().argmax()]
-        text = (f"Share of each **{ca}** category in **{na}** ({len(a):,} rows) vs "
-                f"**{nb}** ({len(b):,} rows). Largest gap: **{big['category']}** "
-                f"({big[diff_col]:+.1f} percentage points).")
+        item = items[0]
+        lab = _lab(item)
+        shares = {n: dfs[n][col].astype(str).value_counts(normalize=True) * 100
+                  for n, col in item.items()}
+        cats = sorted(set().union(*[set(s.index) for s in shares.values()]))
+        table = pd.DataFrame({"category": cats})
+        long_rows = []
+        for n in files:
+            vals = [round(float(shares[n].get(c, 0)), 1) for c in cats]
+            table[f"{n} %"] = vals
+            for c, v in zip(cats, vals):
+                long_rows.append({"category": c, "file": n, "share %": v})
+        pct_cols = [f"{n} %" for n in files]
+        table["spread (pp)"] = (table[pct_cols].max(axis=1) - table[pct_cols].min(axis=1)).round(1)
+        fig = px.bar(pd.DataFrame(long_rows), x="category", y="share %", color="file",
+                     barmode="group", title=f"{lab}: share of rows by category, all files")
+        fig.update_traces(texttemplate="%{y:.1f}", textposition="outside")
+        big = table.loc[table["spread (pp)"].idxmax()]
+        text = (f"Share of each **{lab}** category across **{len(files)}** files "
+                f"({sizes}). Largest spread: **{big['category']}** "
+                f"({big['spread (pp)']:.1f} percentage points between the highest and "
+                "lowest file).")
         return {"text": text, "chart": fig, "table": table}
 
-    # ----- numeric columns: side-by-side stats -----
-    diff_name = f"difference ({nb} − {na})"
+    # ----- numeric columns: all files in one chart -----
     rows = []
-    for ca, cb in pairs:
-        x, y = a[ca].dropna(), b[cb].dropna()
-        mx, my = x.mean(), y.mean()
-        rows.append({
-            "column": ca if ca == cb else f"{ca} / {cb}",
-            f"{na} mean": round(mx, 2), f"{nb} mean": round(my, 2),
-            diff_name: round(my - mx, 2),
-            "% difference": round((my - mx) / abs(mx) * 100, 1) if mx else np.nan,
-            f"{na} median": round(x.median(), 2), f"{nb} median": round(y.median(), 2),
-            f"{na} std": round(x.std(), 2), f"{nb} std": round(y.std(), 2),
-            f"{na} n": len(x), f"{nb} n": len(y)})
+    for item in items:
+        lab = _lab(item)
+        for n, col in item.items():
+            s = dfs[n][col].dropna()
+            rows.append({"column": lab, "file": n, "n": len(s),
+                         "mean": round(s.mean(), 2), "median": round(s.median(), 2),
+                         "std": round(s.std(), 2), "min": round(s.min(), 2),
+                         "max": round(s.max(), 2)})
     table = pd.DataFrame(rows)
-    long = pd.DataFrame({
-        "column": list(table["column"]) * 2,
-        "file": [na] * len(table) + [nb] * len(table),
-        "mean": list(table[f"{na} mean"]) + list(table[f"{nb} mean"])})
-    fig = px.bar(long, x="column", y="mean", color="file", barmode="group",
-                 title=f"Average values: {na} vs {nb}")
+    ncols = table["column"].nunique()
 
-    text = (f"Compared **{len(table)}** numeric column(s) between **{na}** "
-            f"({len(a):,} rows) and **{nb}** ({len(b):,} rows).")
-    pct = pd.to_numeric(table["% difference"], errors="coerce")
-    if pct.notna().any():
-        big = table.loc[pct.abs().idxmax()]
-        text += (f" Largest gap: **{big['column']}** "
-                 f"({big[diff_name]:+.2f}, {big['% difference']:+.1f}%).")
-    if not want:
-        low_b = {str(c).lower() for c in b.columns}
-        low_a = {str(c).lower() for c in a.columns}
-        only_a = [c for c in a.columns if str(c).lower() not in low_b]
-        only_b = [c for c in b.columns if str(c).lower() not in low_a]
-        if only_a:
-            text += f"\n\nOnly in {na}: {', '.join(map(str, only_a))}."
-        if only_b:
-            text += f"\n\nOnly in {nb}: {', '.join(map(str, only_b))}."
+    if ncols == 1:
+        fig = px.bar(table, x="file", y="mean", color="file",
+                     title=f"Average {table['column'].iloc[0]} by file")
+    else:
+        fig = px.bar(table, x="file", y="mean", color="file", facet_col="column",
+                     facet_col_wrap=min(3, ncols),
+                     title=f"Average values by file ({ncols} columns)")
+        fig.update_yaxes(matches=None, showticklabels=True)
+        fig.for_each_annotation(lambda a: a.update(text=a.text.split("=", 1)[-1]))
+    fig.update_traces(texttemplate="%{y:.2f}", textposition="outside")
+    fig.update_layout(showlegend=False)
+
+    lines = []
+    for col, g in table.groupby("column", sort=False):
+        g = g.dropna(subset=["mean"])
+        if g.empty:
+            continue
+        hi, lo = g.loc[g["mean"].idxmax()], g.loc[g["mean"].idxmin()]
+        lines.append(f"- **{col}**: highest {hi['file']} ({hi['mean']:.2f}), "
+                     f"lowest {lo['file']} ({lo['mean']:.2f}), "
+                     f"gap {hi['mean'] - lo['mean']:.2f}")
+    text = (f"Compared **{ncols}** column(s) across **{len(files)}** files ({sizes}).\n\n"
+            + "\n".join(lines))
     return {"text": text, "chart": fig, "table": table}
 
 
